@@ -7,11 +7,14 @@ from unittest.mock import patch
 
 from typer.testing import CliRunner
 
+from datetime import datetime, timezone
+
 from sparkcli import __version__
 from sparkcli.cli import app
 from sparkcli.doctor import DoctorCheck
 from sparkcli.llm import ClaudeAuthError, InvoiceMetadata, OllamaUnavailableError
 from sparkcli.mail import MailAdapterError
+from sparkcli.mail.types import EmailEnvelope
 from sparkcli.runner import ClassifiedPdf, MailboxRunResult, RunResult, UnknownMailboxError
 
 runner = CliRunner()
@@ -318,6 +321,18 @@ def _make_invoice_metadata_fixture() -> InvoiceMetadata:
     )
 
 
+def _make_smoke_envelope(message_id: str = "msg@example", mailbox_name: str = "boite1") -> EmailEnvelope:
+    """Minimal EmailEnvelope for smoke tests that need a ClassifiedPdf."""
+    return EmailEnvelope(
+        message_id=message_id,
+        himalaya_id="1",
+        mailbox_name=mailbox_name,
+        subject="test invoice",
+        sender_email="sender@example.com",
+        received_at=datetime(2026, 5, 12, tzinfo=timezone.utc),
+    )
+
+
 def _make_run_result_with_classification(
     tmp_path: Path, dry_run: bool = True
 ) -> RunResult:
@@ -328,6 +343,7 @@ def _make_run_result_with_classification(
         message_id="msg@example",
         pdf_path=tmp_path / "test.pdf",
         metadata=md,
+        envelope=_make_smoke_envelope(),
     )
     mb = MailboxRunResult(
         name="boite1",

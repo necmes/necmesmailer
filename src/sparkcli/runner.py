@@ -1,4 +1,4 @@
-"""sparkcli pipeline orchestrator — Phase 3: fetch + filter + download + dedup + LLM classify."""
+"""sparkcli pipeline orchestrator — Phase 4: fetch + classify + validate + archive."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from pathlib import Path
 import typer
 
 from sparkcli import state
+from sparkcli.archive import FileArchiver, build_filename
 from sparkcli.config import MailboxConfig, SparkCliSettings
 from sparkcli.llm import (
     InvoiceMetadata,
@@ -17,7 +18,10 @@ from sparkcli.llm import (
     make_llm_backend,
 )
 from sparkcli.mail import HimalayaAdapter, MailAdapter, MailAdapterError
+from sparkcli.mail.types import EmailEnvelope
 from sparkcli.pdf import PdfReadError, is_image_only
+from sparkcli.state import ArchivePendingRow
+from sparkcli.ui import ParsedDecision, ValidationEntry, prompt_validation
 
 PDF_EXT = ".pdf"
 
@@ -31,6 +35,13 @@ class UnknownMailboxError(ValueError):
         )
         self.name = name
         self.available = available
+
+
+class UserCancelledError(Exception):
+    """Raised when the user types 'cancel' or Ctrl-C at the validation gate.
+
+    CLI boundary maps to typer.Exit(3).
+    """
 
 
 @dataclass
@@ -47,16 +58,22 @@ class MailboxRunResult:
     unanalyzable: int = 0
     new_pdfs_classified: int = 0
     classified: list["ClassifiedPdf"] = field(default_factory=list)
+    # Phase 4 additions
+    archived: int = 0
+    archive_pending: int = 0
+    rejected: int = 0
+    file_errors: int = 0
 
 
 @dataclass
 class ClassifiedPdf:
-    """One classified PDF entry — used by CLI dry-run table renderer."""
+    """One classified PDF entry — used by validation gate and archive flow."""
 
     mailbox_name: str
     message_id: str
     pdf_path: Path
     metadata: InvoiceMetadata
+    envelope: EmailEnvelope  # REQUIRED — needed for Phase 4 archive flow (no default)
 
 
 @dataclass
@@ -121,6 +138,63 @@ def _build_adapter(settings: SparkCliSettings) -> MailAdapter:
     return HimalayaAdapter(settings)
 
 
+def _increment(per_mailbox: list[MailboxRunResult], name: str, attr: str) -> None:
+    """Find MailboxRunResult by name and increment the given counter attribute."""
+    for mbres in per_mailbox:
+        if mbres.name == name:
+            setattr(mbres, attr, getattr(mbres, attr) + 1)
+            return
+
+
+def _retry_archived_pending(
+    settings: SparkCliSettings,
+    adapter: MailAdapter,
+    dry_run: bool,
+) -> tuple[int, int]:
+    """Retry archived_pending rows that have budget left (attempts < 5).
+
+    Returns (retried_ok, still_pending).
+    Skipped entirely when dry_run is True (DRY-RUN-NEVER-MUTATES).
+    """
+    if dry_run:
+        return (0, 0)
+    rows = state.list_archive_pending(settings.state_db_path)
+    if not rows:
+        return (0, 0)
+    typer.echo(f"◆ Retry — {len(rows)} pending archive(s)")
+    retried_ok = 0
+    still_pending = 0
+    # Map mailbox_name → gmail_archive_folder for the retry
+    folder_by_mailbox: dict[str, str] = {
+        mb.name: mb.gmail_archive_folder for mb in settings.mailboxes
+    }
+    for row in rows:
+        folder = folder_by_mailbox.get(row.mailbox_name, "[Gmail]/All Mail")
+        # Reconstruct a minimal envelope sufficient for move_to_archive
+        fake_env = EmailEnvelope(
+            message_id=row.message_id,
+            himalaya_id=row.himalaya_id or "",
+            mailbox_name=row.mailbox_name,
+            subject="",
+            sender_email="",
+            received_at=datetime.now(tz=timezone.utc),
+        )
+        try:
+            adapter.move_to_archive(fake_env, folder)
+            state.mark_archived(settings.state_db_path, row.message_id)
+            retried_ok += 1
+            typer.echo(f"  ✓ {row.message_id[:24]}… → archived")
+        except MailAdapterError as exc:
+            state.mark_archive_pending(settings.state_db_path, row.message_id, str(exc))
+            still_pending += 1
+            typer.secho(
+                f"  ✗ {row.message_id[:24]}… still pending: {exc}",
+                fg=typer.colors.YELLOW,
+                err=True,
+            )
+    return retried_ok, still_pending
+
+
 def run_pipeline(
     settings: SparkCliSettings,
     *,
@@ -130,44 +204,27 @@ def run_pipeline(
     run_dir_root: Path | None = None,
     classifier: LLMBackend | None = None,
 ) -> RunResult:
-    """Fetch envelopes from configured mailboxes, download PDFs, dedup, classify, persist.
+    """Fetch envelopes from configured mailboxes, download PDFs, dedup, classify, validate, archive.
 
-    Pipeline:
-      0. Instantiate LLM classifier and run health_check BEFORE any IMAP work.
-         (LLM-05 / Success Criterion #5: Ollama-down error fires before IMAP connection.)
-      1. Select mailboxes (apply --mailbox filter).
-      2. Build mail adapter (no network call yet).
-      3. Make run_dir under /tmp/sparkcli/.
-      4. For each mailbox:
-         a. adapter.list_inbox_envelopes(mailbox)
-         b. Filter out envelopes whose message_id is already in state DB (STATE-02).
-         c. For each remaining envelope:
-            - Create per-envelope subdir.
-            - adapter.download_attachments(envelope, subdir).
-            - Filter downloaded paths to *.pdf (case-insensitive).
-            - For each PDF:
-              * compute_sha256
-              * if is_duplicate_pdf -> increment duplicate counter, skip
-              * if is_image_only -> increment unanalyzable, persist via mark_unanalyzable
-              * classifier.analyze_invoice(pdf_path) -> metadata or None
-              * if metadata is None -> increment unanalyzable, persist via mark_unanalyzable
-              * else: increment new_pdfs_classified, append to classified list
-              * if not dry_run -> state.mark_classified(...)
-      5. Print structured summary.
-      6. Return RunResult.
+    CRITICAL PIPELINE ORDER (must not be changed):
+      1. classifier.health_check() — LLM pre-flight BEFORE any IMAP work.
+      2. Retry pass — AFTER health_check, BEFORE IMAP fetch.
+      3. Main mailbox loop — IMAP fetch, classify, validate, archive.
 
     Args:
         classifier: optional injected LLMBackend (tests use a fake; production calls
             make_llm_backend). health_check() is called once before the mailbox loop.
         adapter: optional injected MailAdapter (tests use a fake; production calls _build_adapter).
         run_dir_root: optional override for /tmp/sparkcli (tests use tmp_path).
-        dry_run: if True, never call state.mark_classified / mark_unanalyzable.
+        dry_run: if True, never call state mutations, file writes, or Gmail archive.
         mailbox_filter: if set, only process that mailbox.
 
     Raises:
         UnknownMailboxError: mailbox_filter does not match any configured mailbox.
         LLMBackendError: health_check() failed (Ollama down, model missing, invalid key).
             Raised BEFORE any IMAP work — caller (CLI) maps to typer.Exit(1).
+        UserCancelledError: user typed 'cancel' or Ctrl-C at validation gate.
+            Caller (CLI) maps to typer.Exit(3).
     """
     # Phase 3: instantiate classifier and run health_check BEFORE any IMAP work.
     # Per success criterion #5: Ollama-down / LLM config error fires before IMAP connection.
@@ -176,8 +233,13 @@ def run_pipeline(
     )
     resolved_classifier.health_check()  # raises LLMBackendError on failure → propagates to CLI
 
-    mailboxes = _select_mailboxes(settings, mailbox_filter)
+    # Build adapter before retry pass (retry pass needs it)
     resolved_adapter = adapter if adapter is not None else _build_adapter(settings)
+
+    # Phase 4 retry pass: AFTER health_check, BEFORE the main IMAP fetch loop
+    _retry_archived_pending(settings, resolved_adapter, dry_run)
+
+    mailboxes = _select_mailboxes(settings, mailbox_filter)
     run_id, run_dir = make_run_dir(run_dir_root)
 
     per_mailbox: list[MailboxRunResult] = []
@@ -186,6 +248,7 @@ def run_pipeline(
 
     for mailbox in mailboxes:
         mbres = MailboxRunResult(name=mailbox.name)
+        typer.echo(f"◆ Fetch [{mailbox.name}]")
         try:
             envelopes = resolved_adapter.list_inbox_envelopes(mailbox)
         except MailAdapterError as exc:
@@ -221,8 +284,6 @@ def run_pipeline(
                     continue
 
                 # Defense-in-depth image-only gate (PDF-02 + Success Criterion #3).
-                # Ollama backend also gates; this runner-level check ensures correctness
-                # even with a future backend that doesn't pre-screen.
                 try:
                     image_only = is_image_only(pdf_path)
                 except PdfReadError:
@@ -265,6 +326,7 @@ def run_pipeline(
                         message_id=envelope.message_id,
                         pdf_path=pdf_path,
                         metadata=metadata,
+                        envelope=envelope,  # Phase 4: store envelope for archive flow
                     )
                 )
                 if not dry_run:
@@ -274,9 +336,139 @@ def run_pipeline(
                         mailbox.name,
                         sha,
                         metadata,
+                        himalaya_id=envelope.himalaya_id,  # Phase 4: store himalaya_id
                     )
 
         per_mailbox.append(mbres)
+
+    # ◆ Classify summary
+    typer.echo("◆ Classify")
+    for m in per_mailbox:
+        typer.echo(
+            f"  [{m.name}] classified={m.new_pdfs_classified}  "
+            f"unanalyzable={m.unanalyzable}  errors={m.errors}"
+        )
+
+    # Phase 4: dry-run exits before validation/archive
+    if dry_run:
+        typer.echo("◆ Classify (dry-run — skipping validation and archive)")
+        _print_summary(run_id, run_dir, dry_run, per_mailbox, global_errors)
+        return RunResult(
+            success=run_success,
+            run_id=run_id,
+            run_dir=run_dir,
+            dry_run=dry_run,
+            per_mailbox=per_mailbox,
+            errors=global_errors,
+        )
+
+    # Build global entries list for validation
+    all_entries: list[ValidationEntry] = []
+    mailbox_by_name = {m.name: m for m in mailboxes}
+    for mbres in per_mailbox:
+        for c in mbres.classified:
+            stem, used_fallback = build_filename(c.metadata, c.envelope)
+            year = stem[:4]
+            dest_dir = settings.output.root / mbres.name / year
+            dest_path = dest_dir / f"{stem}.pdf"
+            all_entries.append(
+                ValidationEntry(
+                    envelope=c.envelope,
+                    metadata=c.metadata,
+                    pdf_path=c.pdf_path,
+                    dest_path=dest_path,
+                    used_fallback_date=used_fallback,
+                )
+            )
+
+    if not all_entries:
+        typer.echo("✓ Done — no invoices to validate")
+        _print_summary(run_id, run_dir, dry_run, per_mailbox, global_errors)
+        return RunResult(
+            success=run_success,
+            run_id=run_id,
+            run_dir=run_dir,
+            dry_run=dry_run,
+            per_mailbox=per_mailbox,
+            errors=global_errors,
+        )
+
+    # ◆ Validate — interactive gate
+    typer.echo("◆ Validate")
+    decision = prompt_validation(all_entries)  # may raise typer.Exit(3) on non-TTY / cancel
+
+    if decision.action == "cancel":
+        raise UserCancelledError("user cancelled at validation gate")
+
+    # Partition entries into accepted/rejected
+    if decision.action == "accept_all":
+        accepted = list(all_entries)
+        rejected_entries: list[ValidationEntry] = []
+    elif decision.action == "reject_all":
+        accepted = []
+        rejected_entries = list(all_entries)
+    else:
+        # reject_ids
+        accepted = [e for i, e in enumerate(all_entries, 1) if i not in decision.reject_ids]
+        rejected_entries = [e for i, e in enumerate(all_entries, 1) if i in decision.reject_ids]
+
+    # Mark rejected entries
+    for entry in rejected_entries:
+        state.mark_rejected(settings.state_db_path, entry.envelope.message_id)
+        _increment(per_mailbox, entry.envelope.mailbox_name, "rejected")
+
+    # ◆ Archive flow — write-then-archive ordering (DONE-02)
+    typer.echo(f"◆ Archive — {len(accepted)} file(s)")
+    archiver = FileArchiver()
+    for entry in accepted:
+        mbcfg = mailbox_by_name[entry.envelope.mailbox_name]
+        stem, _ = build_filename(entry.metadata, entry.envelope)
+        year = stem[:4]
+        dest_dir = settings.output.root / entry.envelope.mailbox_name / year
+        try:
+            final_path = archiver.archive(entry.pdf_path, dest_dir, stem)
+        except (OSError, RuntimeError) as exc:
+            state.mark_error(settings.state_db_path, entry.envelope.message_id, str(exc))
+            typer.secho(
+                f"  ✗ file archive failed for {entry.envelope.message_id[:24]}…: {exc}",
+                fg=typer.colors.RED,
+                err=True,
+            )
+            _increment(per_mailbox, entry.envelope.mailbox_name, "file_errors")
+            continue
+        # File on disk — record IMMEDIATELY before Gmail archive (DONE-02 / Pitfall 6)
+        state.mark_filed(settings.state_db_path, entry.envelope.message_id, final_path)
+        typer.echo(f"  ✓ wrote {final_path}")
+        # Gmail archive (after file write succeeds)
+        try:
+            resolved_adapter.move_to_archive(entry.envelope, mbcfg.gmail_archive_folder)
+            state.mark_archived(settings.state_db_path, entry.envelope.message_id)
+            _increment(per_mailbox, entry.envelope.mailbox_name, "archived")
+        except MailAdapterError as exc:
+            state.mark_archive_pending(
+                settings.state_db_path, entry.envelope.message_id, str(exc)
+            )
+            _increment(per_mailbox, entry.envelope.mailbox_name, "archive_pending")
+            typer.secho(
+                f"  ⚠ Gmail archive failed for {entry.envelope.message_id[:24]}…: {exc} "
+                f"(file saved; will retry next run)",
+                fg=typer.colors.YELLOW,
+                err=True,
+            )
+
+    # ✓ Done banner
+    n_archived = sum(m.archived for m in per_mailbox)
+    n_pending = sum(m.archive_pending for m in per_mailbox)
+    n_rejected = sum(m.rejected for m in per_mailbox)
+    n_file_err = sum(m.file_errors for m in per_mailbox)
+    typer.echo(
+        f"✓ Done — {n_archived} archived, {n_rejected} rejected, "
+        f"{n_pending} pending retry, {n_file_err} file errors"
+    )
+
+    # success = True unless list failures or file errors occurred.
+    # archive_pending does NOT flip success (transient, retryable next run).
+    run_success = run_success and not any(m.file_errors for m in per_mailbox)
 
     _print_summary(run_id, run_dir, dry_run, per_mailbox, global_errors)
     return RunResult(
