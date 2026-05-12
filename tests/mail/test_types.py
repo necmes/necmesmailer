@@ -172,7 +172,7 @@ def test_mail_adapter_subclass_must_implement_three_methods() -> None:
 
 
 def test_mail_adapter_subclass_with_all_methods_instantiates() -> None:
-    """A concrete subclass implementing all three abstract methods can be instantiated."""
+    """A concrete subclass implementing all abstract methods can be instantiated."""
     from sparkcli.config import MailboxConfig
 
     class ConcreteAdapter(MailAdapter):
@@ -185,6 +185,9 @@ def test_mail_adapter_subclass_with_all_methods_instantiates() -> None:
             return []
 
         def health_check(self, mailbox: MailboxConfig) -> None:
+            pass
+
+        def move_to_archive(self, envelope: EmailEnvelope, folder: str) -> None:
             pass
 
     adapter = ConcreteAdapter()

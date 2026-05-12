@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 import keyring
-from pydantic import BaseModel, SecretStr, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -32,6 +32,12 @@ class MailboxConfig(BaseModel):
     password_source: Literal["env", "keyring"] = "env"
     imap_host: str = "imap.gmail.com"
     imap_port: int = 993
+    gmail_archive_folder: str = Field(
+        default="[Gmail]/All Mail",
+        description=(
+            "IMAP archive folder. Locale-dependent: '[Gmail]/Tous les messages' for French Gmail."
+        ),
+    )
 
 
 class LLMConfig(BaseModel):

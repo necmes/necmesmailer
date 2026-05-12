@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterator, Literal
@@ -17,9 +18,10 @@ StatusLiteral = Literal[
     "classified",      # Phase 3 — LLM completed, awaiting Phase 4 user validation
     "unanalyzable",    # Phase 3 — image-only PDF, skipped pre-LLM
     "validated",
-    "archived",
-    "archived_pending",
-    "rejected",
+    "filed",           # Phase 4 — file written to disk
+    "archived",        # Phase 4 — file on disk AND Gmail archived
+    "archived_pending",  # Phase 4 — file on disk but Gmail move failed (will retry)
+    "rejected",        # Phase 4 — user rejected at validation gate
     "error",
 ]
 
@@ -37,6 +39,8 @@ CREATE TABLE IF NOT EXISTS processed_emails (
     confidence      REAL,
     reasoning       TEXT,
     classified_at   TEXT,
+    himalaya_id     TEXT,
+    archived_at     TEXT,
     status          TEXT NOT NULL,
     attempts        INTEGER NOT NULL DEFAULT 0,
     processed_at    TEXT NOT NULL,
@@ -54,6 +58,12 @@ _PHASE3_COLUMNS: list[tuple[str, str]] = [
     ("confidence", "REAL"),
     ("reasoning", "TEXT"),
     ("classified_at", "TEXT"),
+]
+
+# Columns added in Phase 4 (for idempotent migration on pre-Phase-4 DBs).
+_PHASE4_COLUMNS: list[tuple[str, str]] = [
+    ("himalaya_id", "TEXT"),
+    ("archived_at", "TEXT"),
 ]
 
 
@@ -77,6 +87,24 @@ def init_db(path: Path) -> None:
             ).fetchall()
         }
         for col_name, col_type in _PHASE3_COLUMNS:
+            if col_name not in existing_cols:
+                try:
+                    conn.execute(
+                        f"ALTER TABLE processed_emails ADD COLUMN {col_name} {col_type}"
+                    )
+                    conn.commit()
+                except sqlite3.OperationalError:
+                    # Column already added (race condition / idempotent call) — ignore.
+                    pass
+        # Migration: add Phase 4 columns to pre-existing DBs that lack them.
+        # Re-read existing_cols to account for Phase 3 migration above.
+        existing_cols = {
+            row[1]
+            for row in conn.execute(
+                "PRAGMA table_info(processed_emails)"
+            ).fetchall()
+        }
+        for col_name, col_type in _PHASE4_COLUMNS:
             if col_name not in existing_cols:
                 try:
                     conn.execute(
@@ -133,6 +161,7 @@ def mark_classified(
     mailbox_name: str,
     pdf_sha256: str,
     metadata: "InvoiceMetadata",
+    himalaya_id: str | None = None,
 ) -> None:
     """Insert (or replace) a row marking the email as classified by the LLM.
 
@@ -145,6 +174,7 @@ def mark_classified(
     - confidence       → REAL
     - reasoning        → TEXT
     - classified_at    → UTC ISO timestamp
+    - himalaya_id      → IMAP UID used by himalaya message move (Phase 4)
     - status           → 'classified'
 
     All SQL parameters use ? placeholders — no f-string / % interpolation (T-03-02-01).
@@ -158,10 +188,12 @@ def mark_classified(
                 (message_id, mailbox_name, pdf_sha256,
                  is_invoice, document_type, company, invoice_date,
                  date_ambiguous, confidence, reasoning, classified_at,
+                 himalaya_id,
                  status, attempts, processed_at)
             VALUES (?, ?, ?,
                     ?, ?, ?, ?,
                     ?, ?, ?, ?,
+                    ?,
                     'classified', 1, ?)
             """,
             (
@@ -174,6 +206,7 @@ def mark_classified(
                 metadata.confidence,
                 metadata.reasoning,
                 now,
+                himalaya_id,
                 now,
             ),
         )
@@ -227,3 +260,126 @@ def mark_downloaded(
             """,
             (message_id, mailbox_name, pdf_sha256, now),
         )
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: ArchivePendingRow + new mark_* helpers + list_archive_pending
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class ArchivePendingRow:
+    """One row from list_archive_pending — used by the retry pass in runner.py."""
+
+    message_id: str
+    mailbox_name: str
+    himalaya_id: str | None
+    file_path: str | None
+    attempts: int
+    last_error: str | None
+
+
+def mark_filed(db_path: Path, message_id: str, file_path: Path) -> None:
+    """Set status='filed' and file_path=str(file_path).
+
+    The row must already exist (created by mark_classified). Raises ValueError
+    if no row exists — this indicates a programming error in the call site.
+
+    All SQL uses ? placeholders (T-04-02-01).
+    """
+    now = datetime.now(tz=timezone.utc).isoformat()
+    with get_connection(db_path) as conn:
+        cur = conn.execute(
+            "UPDATE processed_emails SET status=?, file_path=?, processed_at=? WHERE message_id=?",
+            ("filed", str(file_path), now, message_id),
+        )
+        if cur.rowcount == 0:
+            raise ValueError(f"mark_filed: no row for message_id={message_id!r}")
+
+
+def mark_archived(db_path: Path, message_id: str) -> None:
+    """Terminal state: file on disk AND email archived in Gmail.
+
+    Sets status='archived' and archived_at=now.
+    All SQL uses ? placeholders (T-04-02-01).
+    """
+    now = datetime.now(tz=timezone.utc).isoformat()
+    with get_connection(db_path) as conn:
+        conn.execute(
+            "UPDATE processed_emails SET status=?, archived_at=?, processed_at=? WHERE message_id=?",
+            ("archived", now, now, message_id),
+        )
+
+
+def mark_rejected(
+    db_path: Path, message_id: str, reason: str = "user_rejected"
+) -> None:
+    """Set status='rejected' with a reason stored in last_error.
+
+    All SQL uses ? placeholders (T-04-02-01).
+    """
+    now = datetime.now(tz=timezone.utc).isoformat()
+    with get_connection(db_path) as conn:
+        conn.execute(
+            "UPDATE processed_emails SET status=?, last_error=?, processed_at=? WHERE message_id=?",
+            ("rejected", reason[:500], now, message_id),
+        )
+
+
+def mark_archive_pending(db_path: Path, message_id: str, error: str) -> None:
+    """File is on disk but Gmail move failed — will retry next run.
+
+    Increments attempts counter. Error truncated to 500 chars to avoid DoS.
+    All SQL uses ? placeholders (T-04-02-01).
+    """
+    now = datetime.now(tz=timezone.utc).isoformat()
+    with get_connection(db_path) as conn:
+        conn.execute(
+            "UPDATE processed_emails SET status=?, last_error=?, attempts=attempts+1, processed_at=? WHERE message_id=?",
+            ("archived_pending", error[:500], now, message_id),
+        )
+
+
+def mark_error(db_path: Path, message_id: str, error: str) -> None:
+    """Mark row as error (file archive failure, unrecoverable).
+
+    All SQL uses ? placeholders (T-04-02-01).
+    """
+    now = datetime.now(tz=timezone.utc).isoformat()
+    with get_connection(db_path) as conn:
+        conn.execute(
+            "UPDATE processed_emails SET status=?, last_error=?, processed_at=? WHERE message_id=?",
+            ("error", error[:500], now, message_id),
+        )
+
+
+def list_archive_pending(db_path: Path) -> list[ArchivePendingRow]:
+    """Return archived_pending rows that still have retry budget (attempts < 5)
+    and a himalaya_id. Order: processed_at ASC (oldest first).
+
+    Threat T-04-02-05: attempts < 5 cap prevents chronic-failure DoS.
+    All SQL uses ? placeholders (T-04-02-01).
+    """
+    with get_connection(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT message_id, mailbox_name, himalaya_id, file_path, attempts, last_error
+            FROM processed_emails
+            WHERE status = ?
+              AND himalaya_id IS NOT NULL
+              AND attempts < 5
+            ORDER BY processed_at ASC
+            """,
+            ("archived_pending",),
+        ).fetchall()
+        return [
+            ArchivePendingRow(
+                message_id=r["message_id"],
+                mailbox_name=r["mailbox_name"],
+                himalaya_id=r["himalaya_id"],
+                file_path=r["file_path"],
+                attempts=r["attempts"],
+                last_error=r["last_error"],
+            )
+            for r in rows
+        ]

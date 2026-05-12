@@ -98,6 +98,12 @@ class FakeMailAdapter(MailAdapter):
     def health_check(self, mailbox: MailboxConfig) -> None:
         pass  # no-op
 
+    def move_to_archive(self, envelope: EmailEnvelope, folder: str) -> None:
+        # Default stub — tests that exercise archive flow use RecordingMailAdapter
+        if not hasattr(self, "_archive_log"):
+            self._archive_log: list[tuple[str, str]] = []
+        self._archive_log.append((envelope.message_id, folder))
+
 
 class FakeLLMBackend:
     """Controllable LLM backend for runner unit tests.

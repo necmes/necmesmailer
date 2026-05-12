@@ -63,3 +63,15 @@ class MailAdapter(ABC):
         Raises: MailAdapterError if the mailbox is unreachable.
         """
         ...
+
+    @abstractmethod
+    def move_to_archive(self, envelope: EmailEnvelope, folder: str) -> None:
+        """Move the envelope's email to the given IMAP folder.
+
+        For Gmail, `folder` is locale-dependent (e.g. '[Gmail]/All Mail',
+        '[Gmail]/Tous les messages'). The caller (runner) pulls this from
+        MailboxConfig.gmail_archive_folder.
+
+        Raises: MailAdapterError on subprocess/IMAP failure.
+        """
+        ...

@@ -17,6 +17,7 @@ from sparkcli.mail.types import EmailEnvelope
 ENVELOPE_LIST_TIMEOUT = 30  # seconds — IMAP FETCH may be slow on large mailboxes
 ATTACHMENT_DOWNLOAD_TIMEOUT = 60  # seconds — PDFs may be several MB
 HEALTH_CHECK_TIMEOUT = 10
+ARCHIVE_TIMEOUT = 30  # seconds — IMAP MOVE may be slow
 ENVELOPE_PAGE_SIZE = 500  # MAIL-01 batch size — Himalaya `-s` flag
 
 
@@ -96,6 +97,26 @@ class HimalayaAdapter(MailAdapter):
             "json",
         ]
         self._run(cmd, HEALTH_CHECK_TIMEOUT, mailbox.name, "folder list")
+
+    def move_to_archive(self, envelope: EmailEnvelope, folder: str) -> None:
+        """Move the envelope's email to the given IMAP folder via `himalaya message move`.
+
+        No `--output json` — move command produces no JSON; returncode-only check.
+        No shell=True (list argv, shell never True — T-04-02-02).
+        Raises: MailAdapterError on non-zero exit, FileNotFoundError, or TimeoutExpired.
+        """
+        cmd = self._base_cmd(envelope.mailbox_name) + [
+            "message",
+            "move",
+            envelope.himalaya_id,
+            folder,
+        ]
+        self._run(
+            cmd,
+            ARCHIVE_TIMEOUT,
+            envelope.mailbox_name,
+            f"message move envelope={envelope.himalaya_id} to {folder!r}",
+        )
 
     # ----- internals -----
 

@@ -388,3 +388,377 @@ def test_no_sql_string_concatenation_in_mark_classified(tmp_path: Path) -> None:
     # No % formatting.
     assert '" % ' not in stripped, "% format SQL construction forbidden"
     assert "' % " not in stripped, "% format SQL construction forbidden"
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 Plan 04-02 — state.py Phase 4 migration + new helpers
+# ---------------------------------------------------------------------------
+
+
+def _legacy_phase3_schema() -> str:
+    """Phase 3 schema without himalaya_id or archived_at columns."""
+    return """
+    CREATE TABLE IF NOT EXISTS processed_emails (
+        message_id      TEXT PRIMARY KEY,
+        mailbox_name    TEXT NOT NULL,
+        pdf_sha256      TEXT,
+        invoice_date    TEXT,
+        company         TEXT,
+        file_path       TEXT,
+        is_invoice      INTEGER,
+        document_type   TEXT,
+        date_ambiguous  INTEGER,
+        confidence      REAL,
+        reasoning       TEXT,
+        classified_at   TEXT,
+        status          TEXT NOT NULL,
+        attempts        INTEGER NOT NULL DEFAULT 0,
+        processed_at    TEXT NOT NULL,
+        last_error      TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_processed_emails_status   ON processed_emails(status);
+    CREATE INDEX IF NOT EXISTS idx_processed_emails_mailbox  ON processed_emails(mailbox_name);
+    """
+
+
+def test_init_db_phase4_migration_adds_himalaya_id(tmp_path: Path) -> None:
+    """init_db adds himalaya_id column to a pre-Phase-4 DB."""
+    db = tmp_path / "legacy.db"
+    with sqlite3.connect(db) as raw:
+        raw.executescript(_legacy_phase3_schema())
+
+    init_db(db)
+
+    with sqlite3.connect(db) as raw:
+        cols = {row[1] for row in raw.execute("PRAGMA table_info(processed_emails)")}
+    assert "himalaya_id" in cols, "himalaya_id column missing after Phase 4 migration"
+
+
+def test_init_db_phase4_migration_adds_archived_at(tmp_path: Path) -> None:
+    """init_db adds archived_at column to a pre-Phase-4 DB."""
+    db = tmp_path / "legacy.db"
+    with sqlite3.connect(db) as raw:
+        raw.executescript(_legacy_phase3_schema())
+
+    init_db(db)
+
+    with sqlite3.connect(db) as raw:
+        cols = {row[1] for row in raw.execute("PRAGMA table_info(processed_emails)")}
+    assert "archived_at" in cols, "archived_at column missing after Phase 4 migration"
+
+
+def test_init_db_phase4_idempotent_on_pre_phase4_schema(tmp_path: Path) -> None:
+    """Calling init_db twice on a Phase 3-only DB does not raise and produces both Phase 4 columns."""
+    db = tmp_path / "legacy.db"
+    with sqlite3.connect(db) as raw:
+        raw.executescript(_legacy_phase3_schema())
+
+    # First call
+    init_db(db)
+    # Second call — must not raise
+    init_db(db)
+
+    with sqlite3.connect(db) as raw:
+        cols = {row[1] for row in raw.execute("PRAGMA table_info(processed_emails)")}
+    assert "himalaya_id" in cols
+    assert "archived_at" in cols
+
+
+def test_mark_classified_persists_himalaya_id(tmp_path: Path) -> None:
+    """mark_classified with himalaya_id='42' persists '42' in the DB column."""
+    from sparkcli.state import mark_classified
+
+    db = tmp_path / "state.db"
+    init_db(db)
+    md = _make_metadata()
+    mark_classified(db, "msg@hid", "boite1", "a" * 64, md, himalaya_id="42")
+    with sqlite3.connect(db) as raw:
+        row = raw.execute(
+            "SELECT himalaya_id FROM processed_emails WHERE message_id = ?",
+            ("msg@hid",),
+        ).fetchone()
+    assert row is not None
+    assert row[0] == "42"
+
+
+def test_mark_classified_himalaya_id_defaults_to_null(tmp_path: Path) -> None:
+    """Calling mark_classified without himalaya_id stores NULL (backward compat)."""
+    from sparkcli.state import mark_classified
+
+    db = tmp_path / "state.db"
+    init_db(db)
+    md = _make_metadata()
+    mark_classified(db, "msg@null-hid", "boite1", "b" * 64, md)
+    with sqlite3.connect(db) as raw:
+        row = raw.execute(
+            "SELECT himalaya_id FROM processed_emails WHERE message_id = ?",
+            ("msg@null-hid",),
+        ).fetchone()
+    assert row is not None
+    assert row[0] is None
+
+
+def test_mark_filed_updates_existing_classified_row(tmp_path: Path) -> None:
+    """mark_filed transitions a classified row to filed with file_path set."""
+    from sparkcli.state import mark_classified, mark_filed
+
+    db = tmp_path / "state.db"
+    init_db(db)
+    md = _make_metadata()
+    mark_classified(db, "msg@filed", "boite1", "c" * 64, md)
+
+    dest = tmp_path / "2026-05-12 Acme.pdf"
+    mark_filed(db, "msg@filed", dest)
+
+    with sqlite3.connect(db) as raw:
+        row = raw.execute(
+            "SELECT status, file_path FROM processed_emails WHERE message_id = ?",
+            ("msg@filed",),
+        ).fetchone()
+    assert row is not None
+    assert row[0] == "filed"
+    assert row[1] == str(dest)
+
+
+def test_mark_filed_raises_if_no_row(tmp_path: Path) -> None:
+    """mark_filed on an unknown message_id raises ValueError."""
+    from sparkcli.state import mark_filed
+
+    db = tmp_path / "state.db"
+    init_db(db)
+    with pytest.raises(ValueError, match="mark_filed"):
+        mark_filed(db, "nonexistent@msg", tmp_path / "file.pdf")
+
+
+def test_mark_archived_sets_archived_at(tmp_path: Path) -> None:
+    """mark_archived sets status='archived' and archived_at is not NULL."""
+    from sparkcli.state import mark_archived, mark_classified, mark_filed
+
+    db = tmp_path / "state.db"
+    init_db(db)
+    md = _make_metadata()
+    mark_classified(db, "msg@archived", "boite1", "d" * 64, md)
+    mark_filed(db, "msg@archived", tmp_path / "file.pdf")
+    mark_archived(db, "msg@archived")
+
+    with sqlite3.connect(db) as raw:
+        row = raw.execute(
+            "SELECT status, archived_at FROM processed_emails WHERE message_id = ?",
+            ("msg@archived",),
+        ).fetchone()
+    assert row is not None
+    assert row[0] == "archived"
+    assert row[1] is not None
+
+
+def test_mark_rejected_with_default_reason(tmp_path: Path) -> None:
+    """mark_rejected stores 'user_rejected' in last_error by default."""
+    from sparkcli.state import mark_classified, mark_rejected
+
+    db = tmp_path / "state.db"
+    init_db(db)
+    md = _make_metadata()
+    mark_classified(db, "msg@rejected", "boite1", "e" * 64, md)
+    mark_rejected(db, "msg@rejected")
+
+    with sqlite3.connect(db) as raw:
+        row = raw.execute(
+            "SELECT status, last_error FROM processed_emails WHERE message_id = ?",
+            ("msg@rejected",),
+        ).fetchone()
+    assert row is not None
+    assert row[0] == "rejected"
+    assert row[1] == "user_rejected"
+
+
+def test_mark_archive_pending_increments_attempts(tmp_path: Path) -> None:
+    """mark_archive_pending increments attempts each call."""
+    from sparkcli.state import mark_archive_pending, mark_classified, mark_filed
+
+    db = tmp_path / "state.db"
+    init_db(db)
+    md = _make_metadata()
+    mark_classified(db, "msg@ap", "boite1", "f" * 64, md)
+    mark_filed(db, "msg@ap", tmp_path / "file.pdf")
+
+    # attempts starts at 1 (set by mark_classified)
+    mark_archive_pending(db, "msg@ap", "first failure")
+    with sqlite3.connect(db) as raw:
+        row = raw.execute(
+            "SELECT attempts FROM processed_emails WHERE message_id = ?", ("msg@ap",)
+        ).fetchone()
+    assert row[0] == 2  # 1 (initial) + 1
+
+    mark_archive_pending(db, "msg@ap", "second failure")
+    with sqlite3.connect(db) as raw:
+        row = raw.execute(
+            "SELECT attempts FROM processed_emails WHERE message_id = ?", ("msg@ap",)
+        ).fetchone()
+    assert row[0] == 3  # 2 + 1
+
+
+def test_mark_archive_pending_truncates_long_error(tmp_path: Path) -> None:
+    """Errors longer than 500 chars are truncated to 500."""
+    from sparkcli.state import mark_archive_pending, mark_classified, mark_filed
+
+    db = tmp_path / "state.db"
+    init_db(db)
+    md = _make_metadata()
+    mark_classified(db, "msg@long-err", "boite1", "g" * 64, md)
+    mark_filed(db, "msg@long-err", tmp_path / "file.pdf")
+    long_error = "x" * 600
+    mark_archive_pending(db, "msg@long-err", long_error)
+
+    with sqlite3.connect(db) as raw:
+        row = raw.execute(
+            "SELECT last_error FROM processed_emails WHERE message_id = ?",
+            ("msg@long-err",),
+        ).fetchone()
+    assert row is not None
+    assert len(row[0]) == 500
+
+
+def test_mark_error_records_message(tmp_path: Path) -> None:
+    """mark_error sets status='error' and last_error."""
+    from sparkcli.state import mark_classified, mark_error
+
+    db = tmp_path / "state.db"
+    init_db(db)
+    md = _make_metadata()
+    mark_classified(db, "msg@err", "boite1", "h" * 64, md)
+    mark_error(db, "msg@err", "disk full")
+
+    with sqlite3.connect(db) as raw:
+        row = raw.execute(
+            "SELECT status, last_error FROM processed_emails WHERE message_id = ?",
+            ("msg@err",),
+        ).fetchone()
+    assert row is not None
+    assert row[0] == "error"
+    assert row[1] == "disk full"
+
+
+def test_list_archive_pending_filters_by_status(tmp_path: Path) -> None:
+    """list_archive_pending returns only archived_pending rows."""
+    from sparkcli.state import (
+        list_archive_pending,
+        mark_archived,
+        mark_classified,
+        mark_filed,
+    )
+
+    db = tmp_path / "state.db"
+    init_db(db)
+    md = _make_metadata()
+    # classified row — not in results
+    mark_classified(db, "msg@cls", "boite1", "i" * 64, md, himalaya_id="10")
+    # archived row — not in results
+    mark_classified(db, "msg@arch", "boite1", "j" * 64, md, himalaya_id="11")
+    mark_filed(db, "msg@arch", tmp_path / "f1.pdf")
+    mark_archived(db, "msg@arch")
+    # archived_pending row — SHOULD be in results
+    mark_classified(db, "msg@ap", "boite1", "k" * 64, md, himalaya_id="12")
+    mark_filed(db, "msg@ap", tmp_path / "f2.pdf")
+    with sqlite3.connect(db) as raw:
+        raw.execute(
+            "UPDATE processed_emails SET status='archived_pending' WHERE message_id='msg@ap'"
+        )
+
+    rows = list_archive_pending(db)
+    assert len(rows) == 1
+    assert rows[0].message_id == "msg@ap"
+
+
+def test_list_archive_pending_filters_attempts_lt_5(tmp_path: Path) -> None:
+    """Rows with attempts >= 5 are excluded."""
+    from sparkcli.state import list_archive_pending, mark_classified, mark_filed
+
+    db = tmp_path / "state.db"
+    init_db(db)
+    md = _make_metadata()
+    mark_classified(db, "msg@exhausted", "boite1", "l" * 64, md, himalaya_id="20")
+    mark_filed(db, "msg@exhausted", tmp_path / "file.pdf")
+    # Manually set attempts=10 and status=archived_pending
+    with sqlite3.connect(db) as raw:
+        raw.execute(
+            "UPDATE processed_emails SET status='archived_pending', attempts=10 WHERE message_id='msg@exhausted'"
+        )
+
+    rows = list_archive_pending(db)
+    assert rows == []
+
+
+def test_list_archive_pending_requires_himalaya_id(tmp_path: Path) -> None:
+    """Rows with himalaya_id IS NULL are excluded."""
+    from sparkcli.state import list_archive_pending, mark_classified, mark_filed
+
+    db = tmp_path / "state.db"
+    init_db(db)
+    md = _make_metadata()
+    # No himalaya_id → should be excluded
+    mark_classified(db, "msg@nohid", "boite1", "m" * 64, md)
+    mark_filed(db, "msg@nohid", tmp_path / "file.pdf")
+    with sqlite3.connect(db) as raw:
+        raw.execute(
+            "UPDATE processed_emails SET status='archived_pending' WHERE message_id='msg@nohid'"
+        )
+
+    rows = list_archive_pending(db)
+    assert rows == []
+
+
+def test_list_archive_pending_ordered_oldest_first(tmp_path: Path) -> None:
+    """list_archive_pending returns oldest processed_at first."""
+    from sparkcli.state import list_archive_pending, mark_classified, mark_filed
+
+    db = tmp_path / "state.db"
+    init_db(db)
+    md = _make_metadata()
+    mark_classified(db, "msg@old", "boite1", "n" * 64, md, himalaya_id="30")
+    mark_filed(db, "msg@old", tmp_path / "f1.pdf")
+    mark_classified(db, "msg@new", "boite1", "o" * 64, md, himalaya_id="31")
+    mark_filed(db, "msg@new", tmp_path / "f2.pdf")
+
+    # Set different processed_at timestamps
+    with sqlite3.connect(db) as raw:
+        raw.execute(
+            "UPDATE processed_emails SET status='archived_pending', processed_at='2026-01-01T00:00:00+00:00' WHERE message_id='msg@old'"
+        )
+        raw.execute(
+            "UPDATE processed_emails SET status='archived_pending', processed_at='2026-06-01T00:00:00+00:00' WHERE message_id='msg@new'"
+        )
+
+    rows = list_archive_pending(db)
+    assert len(rows) == 2
+    assert rows[0].message_id == "msg@old"
+    assert rows[1].message_id == "msg@new"
+
+
+def test_no_fstring_sql_in_phase4_helpers(tmp_path: Path) -> None:
+    """Static gate: new Phase 4 mark_* helpers use ? placeholders, no f-string SQL (T-04-02-01).
+
+    The ALTER TABLE migration f-strings in init_db are intentional (column names from
+    hardcoded tuples, not user input) and mirror the Phase 3 pattern — those are excluded.
+    Only data-manipulation SQL (SELECT/INSERT/UPDATE/DELETE) in the mark_* helpers is checked.
+    """
+    import pathlib
+    import re
+
+    # Locate state.py relative to this test file
+    state_file = pathlib.Path(__file__).parent.parent / "src" / "sparkcli" / "state.py"
+    src = state_file.read_text()
+
+    # Extract only the Phase 4 helpers (from mark_filed onward)
+    phase4_start = src.find("def mark_filed")
+    assert phase4_start != -1, "mark_filed not found in state.py"
+    phase4_body = src[phase4_start:]
+
+    # Strip comment lines
+    code_lines = [ln for ln in phase4_body.splitlines() if not ln.lstrip().startswith("#")]
+    code = "\n".join(code_lines)
+
+    # No execute(f"..." patterns in data-manipulation helpers
+    match = re.search(r'execute\s*\(\s*f["\']', code)
+    assert match is None, (
+        f"f-string SQL found in Phase 4 helpers: {code[max(0,match.start()-40):match.start()+80]!r}"
+    )
