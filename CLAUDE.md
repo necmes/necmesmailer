@@ -2,11 +2,13 @@
 
 ## Project Snapshot
 
-**What:** Outil Python CLI macOS local qui automatise le traitement des factures reçues sur 2 boîtes mail (Gmail + IMAP générique) via Spark CLI (Readdle) + analyse LLM des PDF (Ollama local, switchable Claude API). Workflow human-in-the-loop : l'outil propose, l'utilisateur valide par IDs (`OK` / `KO 3 4 7 9`), seules les détections validées sont marquées "done" dans Spark.
+**What:** Outil Python CLI macOS local qui automatise le traitement des factures reçues sur 2 comptes Gmail perso via [Himalaya](https://pimalaya.org/himalaya/) (CLI Rust open-source) + analyse LLM des PDF (Ollama local, switchable Claude API). Workflow human-in-the-loop : l'outil propose, l'utilisateur valide par IDs (`OK` / `KO 3 4 7 9`), seules les détections validées sont archivées Gmail (= "done" dans Spark Mail au prochain sync).
 
-**Core value:** Une commande lancée à la main produit `~/Downloads/Boitemail{N}/YYYY/YYYY-MM-DD SOCIETE.pdf` correctement nommés, et marque "done" uniquement les emails validés par l'utilisateur.
+**Core value:** Une commande lancée à la main produit `~/Downloads/Boitemail{N}/YYYY/YYYY-MM-DD SOCIETE.pdf` correctement nommés, et archive Gmail (= "done" Spark) uniquement les emails validés par l'utilisateur.
 
-**Stack:** Python 3.12+, uv, typer, pydantic-settings, imap-tools, pymupdf/pdfplumber, ollama (qwen2.5vl:7b), anthropic SDK (claude-haiku-4-5), sqlite3 stdlib, Spark CLI (readdle/spark-cli-skills).
+**Stack:** Python 3.12+, uv (`uv init --package`), typer, pydantic-settings, **Himalaya CLI (sous-process, IMAP/JMAP)**, pymupdf, ollama (qwen2.5vl:7b), anthropic SDK (claude-haiku-4-5), sqlite3 stdlib.
+
+**Pivot 2026-05-12 :** Spark CLI Readdle abandonné (Pro plan €22/mois + capacités triage fragiles) → Himalaya retenu (gratuit, IMAP direct, mature). "Done" Spark sur Gmail = archive IMAP (move vers `[Gmail]/All Mail`), donc Himalaya `message move` reproduit l'effet visuel sans dépendre de Spark CLI.
 
 ## GSD Workflow
 
@@ -24,23 +26,25 @@ This project uses the **GSD (Get Shit Done)** workflow. Planning artifacts live 
 
 ## Phase Order (from ROADMAP.md)
 
-1. **Foundation** — uv scaffold, config, secrets, SQLite state, `sparkcli doctor` pre-flight gates
-2. **Mail Access** — MailAdapter ABC, Spark CLI + IMAP integration, PDF attachment download to controlled temp dir
+1. **Foundation** — uv scaffold, config, secrets, SQLite state, `sparkcli doctor` pre-flight gates (Himalaya / Ollama / IMAP)
+2. **Mail Access** — Himalaya adapter (Python wrapper around binary), email listing on 2 Gmail INBOX, PDF attachment download to controlled temp dir
 3. **LLM Classification** — PDF processing, LLM backend abstraction (Ollama + Claude), structured `InvoiceMetadata`
-4. **Validation & Archival** — filename construction, collision suffix, interactive `OK`/`KO <ids>`, mark-done, full CLI
-5. **Documentation & Polish** — README install guide, backend-switch docs
+4. **Validation & Archival** — filename construction, collision suffix, interactive `OK`/`KO <ids>`, Gmail archive via Himalaya, full CLI
+5. **Documentation & Polish** — README install guide (Himalaya + Ollama + App Password), backend-switch docs
 
-Phase 4 is the highest-risk integration phase. Phase 1 `sparkcli doctor` MUST validate the Spark CLI Pro plan write access before any other code is written — if Pro plan is unavailable, the project is blocked.
+Phase 4 is the highest-risk integration phase. Phase 1 `sparkcli doctor` validates Himalaya install + Ollama + IMAP reachability before any integration code.
 
 ## Critical Constraints
 
-- **Spark CLI Pro plan required** for `spark action markAsDone` write op. Free plan is read-only. This is a hard dependency.
-- **Gmail Workspace App Passwords deprecated Sept 2024** — OAuth required for Workspace accounts. Personal Gmail App Passwords still work.
+- **Himalaya CLI** = primary mail adapter. Install via `brew install himalaya`. Invoked as sub-process from Python, JSON output parsed.
+- **2 Gmail perso (`@gmail.com`)** avec 2FA → auth via **Gmail App Password** (16 chars). Pas d'OAuth v1. Pas de Workspace v1.
+- **"Done" Spark sur Gmail = archive IMAP** (move vers `[Gmail]/All Mail`). Donc `himalaya message move <id> "[Gmail]/All Mail"` produit l'effet "done" visible dans Spark au sync.
 - **LLM backend abstraction** is load-bearing: Ollama default, Claude API switch via config — never refactor the business code when switching.
-- **Mark-done only after user validation** — anti-feature explicit: never mark done without the human gate.
+- **Archive Gmail only after user validation** — anti-feature explicit: never archive without the human gate.
 - **macOS Unicode normalization NFC** for filenames (accents in company names).
 - **Date ambiguity** (FR/EN `05/06/2026`) surfaced via `date_ambiguous: bool` flag — never silently chosen.
 - **Image-only PDFs** detected and flagged (not silently sent blank to LLM) — OCR fallback deferred to v2.
+- **Himalaya config isolation** : sparkcli utilise son propre `--config` path pour ne pas interférer avec un usage Himalaya interactif côté user.
 
 ## Next Commands
 
