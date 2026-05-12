@@ -1,1 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Virtualenv / build
+.venv/
+venv/
+dist/
+build/
+
+# sparkcli secrets and local state
+.env
+*.db
+himalaya.toml
+
+# GSD planning (per config.json commit_docs=false)
 .planning/

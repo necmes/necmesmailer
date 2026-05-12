@@ -1,0 +1,40 @@
+# config.toml.example — copy to ~/.config/sparkcli/config.toml and edit.
+# NEVER store App Passwords or API keys here. Use macOS Keychain (preferred) or .env.
+
+# ---- Mailboxes ----
+# One [[mailboxes]] block per Gmail account.
+# password_source = "keyring" → fetched via `keyring.get_password("sparkcli", "mailbox:<name>:app-password")`
+# password_source = "env"     → fetched from env var SPARKCLI_<NAME>_APP_PASSWORD (uppercased)
+
+[[mailboxes]]
+name = "boite1"
+email = "alice@gmail.com"
+auth_type = "app-password"
+password_source = "keyring"
+imap_host = "imap.gmail.com"
+imap_port = 993
+
+[[mailboxes]]
+name = "boite2"
+email = "bob@gmail.com"
+auth_type = "app-password"
+password_source = "env"
+imap_host = "imap.gmail.com"
+imap_port = 993
+
+# ---- LLM backend ----
+[llm]
+backend = "ollama"                       # "ollama" or "claude"
+ollama_model = "qwen2.5vl:7b"
+ollama_host = "http://localhost:11434"
+claude_model = "claude-haiku-4-5"
+# claude_api_key is read from env ANTHROPIC_API_KEY, never put it here.
+
+# ---- Output layout ----
+[output]
+root = "~/Downloads"
+subdir_template = "{mailbox_name}/{year}"
+
+# ---- Paths ----
+state_db_path = "~/.sparkcli/state.db"
+himalaya_config_path = "~/.config/sparkcli/himalaya.toml"
