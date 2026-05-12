@@ -13,6 +13,8 @@ auth_type = "app-password"
 password_source = "keyring"
 imap_host = "imap.gmail.com"
 imap_port = 993
+# Archive folder: "[Gmail]/Tous les messages" for French Gmail accounts.
+gmail_archive_folder = "[Gmail]/All Mail"
 
 [[mailboxes]]
 name = "boite2"
@@ -21,6 +23,8 @@ auth_type = "app-password"
 password_source = "env"
 imap_host = "imap.gmail.com"
 imap_port = 993
+# Archive folder: "[Gmail]/Tous les messages" for French Gmail accounts.
+gmail_archive_folder = "[Gmail]/All Mail"
 
 # ---- LLM backend ----
 [llm]

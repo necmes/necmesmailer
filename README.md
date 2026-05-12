@@ -212,7 +212,7 @@ sparkcli run --mailbox boite1 --config ~/.config/sparkcli/config.toml
 
 ### Validation prompts
 
-After the classification table is displayed, enter one of:
+After the classification table is displayed, enter one of (syntax: `OK / KO 3 4 7 / KO all / cancel`):
 
 | Input | Meaning |
 |-------|---------|
