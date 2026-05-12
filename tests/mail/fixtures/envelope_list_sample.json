@@ -1,0 +1,24 @@
+[
+  {
+    "id": "12345",
+    "message_id": "<abc123@mail.gmail.com>",
+    "in_reply_to": null,
+    "flags": [],
+    "subject": "Facture Octobre 2026",
+    "from": {"name": "ACME Corp", "addr": "billing@acme.com"},
+    "to": {"name": null, "addr": "me@gmail.com"},
+    "date": "2026-05-01 14:22+02:00",
+    "has_attachment": true
+  },
+  {
+    "id": "12346",
+    "message_id": "<def456@mail.gmail.com>",
+    "in_reply_to": null,
+    "flags": [],
+    "subject": "Re: Question support",
+    "from": {"name": "Bob Support", "addr": "support@example.com"},
+    "to": {"name": null, "addr": "me@gmail.com"},
+    "date": "2026-05-02 09:15+02:00",
+    "has_attachment": false
+  }
+]
