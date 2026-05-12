@@ -13,7 +13,13 @@ from sparkcli.doctor import render_report, run_all_checks
 from sparkcli.himalaya_config import write_himalaya_config
 from sparkcli.llm import LLMBackendError, OllamaUnavailableError
 from sparkcli.mail import MailAdapterError
-from sparkcli.runner import ClassifiedPdf, RunResult, UnknownMailboxError, run_pipeline
+from sparkcli.runner import (
+    ClassifiedPdf,
+    RunResult,
+    UnknownMailboxError,
+    UserCancelledError,
+    run_pipeline,
+)
 from sparkcli.state import init_db
 
 app = typer.Typer(
@@ -200,6 +206,10 @@ def run(
                 err=True,
             )
         raise typer.Exit(1) from None
+    except UserCancelledError:
+        # CLI-05: user typed 'cancel' at validation gate → exit 3 (T-04-02-08: no traceback)
+        typer.secho("sparkcli: cancelled by user", fg=typer.colors.YELLOW, err=True)
+        raise typer.Exit(3) from None
     except MailAdapterError as e:
         typer.secho(f"sparkcli: mail adapter error: {e}", fg=typer.colors.RED, err=True)
         raise typer.Exit(1) from None

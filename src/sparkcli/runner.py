@@ -20,8 +20,7 @@ from sparkcli.llm import (
 from sparkcli.mail import HimalayaAdapter, MailAdapter, MailAdapterError
 from sparkcli.mail.types import EmailEnvelope
 from sparkcli.pdf import PdfReadError, is_image_only
-from sparkcli.state import ArchivePendingRow
-from sparkcli.ui import ParsedDecision, ValidationEntry, prompt_validation
+from sparkcli.ui import ValidationEntry, prompt_validation
 
 PDF_EXT = ".pdf"
 

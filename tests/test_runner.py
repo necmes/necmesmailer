@@ -872,7 +872,6 @@ def test_retry_pass_calls_move_for_each_pending_row(monkeypatch, tmp_path: Path)
 
 def test_retry_pass_marks_archived_on_success(monkeypatch, tmp_path: Path) -> None:
     """Successful retry changes archived_pending row to archived."""
-    from sparkcli.state import list_archive_pending
     from sparkcli.ui import ParsedDecision
 
     s = SparkCliSettings(
@@ -1314,7 +1313,6 @@ def test_file_archive_failure_marks_error(
     monkeypatch, tmp_path: Path, text_pdf: Path
 ) -> None:
     """FileArchiver.archive raises → status='error'; no Gmail archive attempted (write-then-archive)."""
-    from sparkcli.archive import FileArchiver
     from sparkcli.config import OutputConfig
     from sparkcli.ui import ParsedDecision
 

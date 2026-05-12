@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 from typer.testing import CliRunner
-
-from datetime import datetime, timezone
 
 from sparkcli import __version__
 from sparkcli.cli import app
@@ -476,3 +475,125 @@ def test_run_exits_2_unchanged_for_unknown_mailbox(
     combined = (result.output or "") + (result.stderr or "")
     assert "boite99" in combined
     assert "Traceback" not in combined
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 Plan 04-02 — exit code 3 wiring + CLI-05 stage output tests
+# ---------------------------------------------------------------------------
+
+
+def test_run_exits_3_when_stdin_not_tty(tmp_path: Path, monkeypatch) -> None:
+    """Non-TTY stdin triggers exit 3. 'interactive terminal' in output.
+
+    Injects a fake run_pipeline that calls the real prompt_validation so the
+    TTY guard fires. CliRunner's stdin is not a real TTY, so isatty() returns False.
+    """
+    from sparkcli.ui import ValidationEntry, prompt_validation
+
+    cfg = _make_run_config(tmp_path)
+    md = _make_invoice_metadata_fixture()
+    env = _make_smoke_envelope()
+
+    def fake_pipeline_that_prompts(settings, *, dry_run=False, mailbox_filter=None, **kwargs):
+        # Simulate what run_pipeline does: call prompt_validation after classification.
+        # The CliRunner context has non-TTY stdin → prompt_validation raises Exit(3).
+        pdf_path = tmp_path / "fake.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4 fake")
+        entry = ValidationEntry(
+            envelope=env,
+            metadata=md,
+            pdf_path=pdf_path,
+            dest_path=tmp_path / "dest.pdf",
+            used_fallback_date=False,
+        )
+        prompt_validation([entry])  # raises typer.Exit(3) since CliRunner stdin is not TTY
+        return None  # unreachable
+
+    monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_pipeline_that_prompts)
+    result = runner.invoke(app, ["run", "--config", str(cfg)])
+    assert result.exit_code == 3, f"expected exit 3, got {result.exit_code}. output={result.output}"
+    assert "interactive terminal" in result.output
+
+
+def test_run_exits_3_on_user_cancel(tmp_path: Path, monkeypatch) -> None:
+    """UserCancelledError from pipeline → cli exits 3, 'cancelled' in output."""
+    from sparkcli.runner import UserCancelledError
+
+    cfg = _make_run_config(tmp_path)
+
+    def fake_pipeline_cancel(settings, *, dry_run=False, mailbox_filter=None, **kwargs):
+        raise UserCancelledError("user cancelled at validation gate")
+
+    monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_pipeline_cancel)
+    result = runner.invoke(app, ["run", "--config", str(cfg)])
+    assert result.exit_code == 3, f"expected exit 3, got {result.exit_code}. output={result.output}"
+    combined = (result.output or "") + (result.stderr or "")
+    assert "cancel" in combined.lower()
+
+
+def test_run_exits_0_on_accept_all(tmp_path: Path, monkeypatch) -> None:
+    """Pipeline succeeds with archived entries → exit 0."""
+    from sparkcli.runner import MailboxRunResult, RunResult
+
+    cfg = _make_run_config(tmp_path)
+
+    def fake_pipeline_ok(settings, *, dry_run=False, mailbox_filter=None, **kwargs):
+        mb = MailboxRunResult(name="boite1", envelopes_found=1, new_pdfs_classified=1, archived=1)
+        return RunResult(success=True, run_id="x", run_dir=tmp_path, dry_run=False, per_mailbox=[mb])
+
+    monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_pipeline_ok)
+    result = runner.invoke(app, ["run", "--config", str(cfg)])
+    assert result.exit_code == 0, f"expected exit 0, got {result.exit_code}. output={result.output}"
+
+
+def test_run_dry_run_still_prints_classification_table_phase4(tmp_path: Path, monkeypatch) -> None:
+    """Phase 3 regression: dry_run=True still shows the classification table (CLI-03)."""
+    cfg = _make_run_config(tmp_path)
+
+    def fake_run_pipeline(settings, *, dry_run, mailbox_filter, **kwargs):
+        return _make_run_result_with_classification(tmp_path, dry_run=True)
+
+    monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_run_pipeline)
+    result = runner.invoke(app, ["run", "--config", str(cfg), "--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert "Classification (dry-run):" in result.output
+
+
+def test_run_ko_rejection_path(tmp_path: Path, monkeypatch) -> None:
+    """Pipeline with rejected entries returns success=True → exit 0."""
+    from sparkcli.runner import MailboxRunResult, RunResult
+
+    cfg = _make_run_config(tmp_path)
+
+    def fake_pipeline_rejected(settings, *, dry_run=False, mailbox_filter=None, **kwargs):
+        mb = MailboxRunResult(name="boite1", envelopes_found=1, new_pdfs_classified=1, rejected=1)
+        return RunResult(success=True, run_id="x", run_dir=tmp_path, dry_run=False, per_mailbox=[mb])
+
+    monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_pipeline_rejected)
+    result = runner.invoke(app, ["run", "--config", str(cfg)])
+    assert result.exit_code == 0, f"expected exit 0, got {result.exit_code}. output={result.output}"
+
+
+def test_run_exits_1_on_file_error(tmp_path: Path, monkeypatch) -> None:
+    """FileArchiver failures cause success=False → exit 1."""
+    from sparkcli.runner import MailboxRunResult, RunResult
+
+    cfg = _make_run_config(tmp_path)
+
+    def fake_pipeline_file_error(settings, *, dry_run=False, mailbox_filter=None, **kwargs):
+        mb = MailboxRunResult(name="boite1", envelopes_found=1, new_pdfs_classified=1, file_errors=1)
+        return RunResult(success=False, run_id="x", run_dir=tmp_path, dry_run=False, per_mailbox=[mb])
+
+    monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_pipeline_file_error)
+    result = runner.invoke(app, ["run", "--config", str(cfg)])
+    assert result.exit_code == 1, f"expected exit 1, got {result.exit_code}. output={result.output}"
+
+
+def test_run_exits_3_import_check() -> None:
+    """Static gate: UserCancelledError is imported AND typer.Exit(3) is present in cli.py."""
+    import pathlib
+
+    cli_src = pathlib.Path(__file__).parent.parent / "src" / "sparkcli" / "cli.py"
+    content = cli_src.read_text()
+    assert "UserCancelledError" in content, "UserCancelledError must be imported in cli.py"
+    assert "typer.Exit(3)" in content, "typer.Exit(3) must be present in cli.py"
