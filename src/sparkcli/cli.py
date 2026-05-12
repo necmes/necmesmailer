@@ -1,12 +1,17 @@
-"""sparkcli CLI entry point — Typer app with --version, doctor (stub), run (stub)."""
+"""sparkcli CLI entry point — Typer app with --version, doctor (live), run (stub Phase 2), init-himalaya."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated
 
 import typer
 
 from sparkcli import __version__
+from sparkcli.config import ConfigError, load_settings
+from sparkcli.doctor import render_report, run_all_checks
+from sparkcli.himalaya_config import write_himalaya_config
+from sparkcli.state import init_db
 
 app = typer.Typer(
     name="sparkcli",
@@ -41,15 +46,71 @@ def main(
         raise typer.Exit(0)
 
 
+def _load_settings_or_exit(config_path: Path | None = None):
+    """Load settings, mapping ConfigError to exit code 2 with a clean error message."""
+    try:
+        return load_settings(config_path)
+    except ConfigError as e:
+        typer.secho(f"sparkcli: config error: {e}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(2) from None
+
+
 @app.command("doctor")
-def doctor() -> None:
-    """Verify prerequisites (Himalaya, Ollama, IMAP reachability). STUB — real checks land in plan 02."""
-    typer.secho(
-        "sparkcli doctor: not yet implemented (Phase 1 plan 02 wires real checks).",
-        fg=typer.colors.YELLOW,
-        err=True,
-    )
-    raise typer.Exit(1)
+def doctor(
+    config: Annotated[
+        Path | None,
+        typer.Option(
+            "--config",
+            "-c",
+            help="Path to sparkcli config.toml (default: ~/.config/sparkcli/config.toml).",
+        ),
+    ] = None,
+) -> None:
+    """Verify prerequisites: Himalaya, Ollama, IMAP reachability for each configured mailbox."""
+    settings = _load_settings_or_exit(config)
+
+    # Bootstrap state DB (idempotent) — also surfaces write-permission errors early
+    try:
+        init_db(settings.state_db_path)
+    except OSError as e:
+        typer.secho(
+            f"sparkcli: cannot create state DB at {settings.state_db_path}: {e}",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(2) from None
+
+    checks = run_all_checks(settings)
+    render_report(checks)
+    if any(c.status == "fail" for c in checks):
+        raise typer.Exit(1)
+    raise typer.Exit(0)
+
+
+@app.command("init-himalaya")
+def init_himalaya(
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", "-c", help="Path to sparkcli config.toml."),
+    ] = None,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Overwrite existing himalaya.toml."),
+    ] = False,
+) -> None:
+    """Generate ~/.config/sparkcli/himalaya.toml from config.toml."""
+    settings = _load_settings_or_exit(config)
+    target = settings.himalaya_config_path
+    if target.exists() and not force:
+        typer.secho(
+            f"sparkcli: {target} already exists. Use --force to overwrite.",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+        raise typer.Exit(1)
+    written = write_himalaya_config(settings)
+    typer.secho(f"sparkcli: wrote {written}", fg=typer.colors.GREEN)
+    raise typer.Exit(0)
 
 
 @app.command("run")

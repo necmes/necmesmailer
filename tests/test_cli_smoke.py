@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+from unittest.mock import patch
+
 from typer.testing import CliRunner
 
 from sparkcli import __version__
 from sparkcli.cli import app
+from sparkcli.doctor import DoctorCheck
 
 runner = CliRunner()
 
@@ -33,12 +38,13 @@ def test_run_stub_exits_zero_with_phase2_message() -> None:
     assert "Phase 2 TODO" in result.stdout
 
 
-def test_doctor_stub_exits_one_without_traceback() -> None:
+def test_doctor_no_config_exits_two_with_clean_error(tmp_path, monkeypatch) -> None:
+    """Doctor exits 2 (config error) when no config file is found — no Python traceback."""
+    monkeypatch.setenv("SPARKCLI_CONFIG_PATH", str(tmp_path / "definitely-missing.toml"))
     result = runner.invoke(app, ["doctor"])
-    assert result.exit_code == 1, result.output
+    assert result.exit_code == 2, result.output
     combined = (result.stdout or "") + (result.stderr or "")
-    assert "not yet implemented" in combined
-    assert "Traceback" not in combined, "doctor stub leaked a Python traceback"
+    assert "Traceback" not in combined
 
 
 def test_no_args_shows_help_and_exits_zero() -> None:
@@ -46,3 +52,130 @@ def test_no_args_shows_help_and_exits_zero() -> None:
     result = runner.invoke(app, [])
     assert result.exit_code == 0, result.output
     assert "doctor" in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Plan 02 additions: doctor live wiring tests
+# ---------------------------------------------------------------------------
+
+
+def _all_pass(settings):
+    return [
+        DoctorCheck(name="Himalaya binary", status="pass", detail="version 1.2.0"),
+        DoctorCheck(
+            name="Himalaya config",
+            status="pass",
+            detail="himalaya.toml valid (2 account(s))",
+        ),
+        DoctorCheck(
+            name="Ollama running", status="pass", detail="http://localhost:11434"
+        ),
+        DoctorCheck(name="Ollama model", status="pass", detail="qwen2.5vl:7b pulled"),
+        DoctorCheck(
+            name="IMAP boite1", status="pass", detail="imap.gmail.com:993 TLS OK"
+        ),
+        DoctorCheck(
+            name="IMAP boite2", status="pass", detail="imap.gmail.com:993 TLS OK"
+        ),
+    ]
+
+
+def _one_fail(settings):
+    cs = _all_pass(settings)
+    cs[3] = DoctorCheck(
+        name="Ollama model",
+        status="fail",
+        detail="not pulled",
+        hint="ollama pull qwen2.5vl:7b",
+    )
+    return cs
+
+
+def test_doctor_exits_zero_when_all_checks_pass(tmp_path, monkeypatch):
+    # Use sample fixture as config; redirect state_db to tmp_path
+    monkeypatch.setenv("SPARKCLI_STATE_DB_PATH", str(tmp_path / "state.db"))
+    with patch("sparkcli.cli.run_all_checks", side_effect=_all_pass):
+        result = runner.invoke(
+            app, ["doctor", "--config", "tests/fixtures/sample_config.toml"]
+        )
+    assert result.exit_code == 0, result.output
+    assert "Traceback" not in result.output
+    assert (tmp_path / "state.db").exists()  # init_db ran
+
+
+def test_doctor_exits_one_when_any_check_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("SPARKCLI_STATE_DB_PATH", str(tmp_path / "state.db"))
+    with patch("sparkcli.cli.run_all_checks", side_effect=_one_fail):
+        result = runner.invoke(
+            app, ["doctor", "--config", "tests/fixtures/sample_config.toml"]
+        )
+    assert result.exit_code == 1, result.output
+    assert "Traceback" not in result.output
+
+
+def test_doctor_exits_two_on_missing_config_file():
+    result = runner.invoke(app, ["doctor", "--config", "/nonexistent/path/config.toml"])
+    assert result.exit_code == 2, result.output
+    combined = (result.stdout or "") + (result.stderr or "")
+    assert "config error" in combined.lower()
+    assert "Traceback" not in combined
+
+
+def test_doctor_exits_two_on_invalid_config(tmp_path):
+    bad = tmp_path / "bad.toml"
+    bad.write_text('[llm]\nbackend = "openai"\n')  # invalid backend + missing mailboxes
+    result = runner.invoke(app, ["doctor", "--config", str(bad)])
+    assert result.exit_code == 2, result.output
+    combined = (result.stdout or "") + (result.stderr or "")
+    assert "config error" in combined.lower()
+    assert "Traceback" not in combined
+
+
+def test_init_himalaya_writes_file(tmp_path, monkeypatch):
+    target = tmp_path / "himalaya.toml"
+    monkeypatch.setenv("SPARKCLI_HIMALAYA_CONFIG_PATH", str(target))
+    monkeypatch.setenv("SPARKCLI_STATE_DB_PATH", str(tmp_path / "state.db"))
+    result = runner.invoke(
+        app, ["init-himalaya", "--config", "tests/fixtures/sample_config.toml"]
+    )
+    assert result.exit_code == 0, result.output
+    assert target.exists()
+    content = target.read_text(encoding="utf-8")
+    assert "[accounts.boite1]" in content
+    assert "[accounts.boite2]" in content
+    assert 'backend.encryption.type = "tls"' in content
+
+
+def test_init_himalaya_refuses_overwrite_without_force(tmp_path, monkeypatch):
+    target = tmp_path / "himalaya.toml"
+    target.write_text("existing content")
+    monkeypatch.setenv("SPARKCLI_HIMALAYA_CONFIG_PATH", str(target))
+    monkeypatch.setenv("SPARKCLI_STATE_DB_PATH", str(tmp_path / "state.db"))
+    result = runner.invoke(
+        app, ["init-himalaya", "--config", "tests/fixtures/sample_config.toml"]
+    )
+    assert result.exit_code == 1
+    combined = (result.stdout or "") + (result.stderr or "")
+    assert "already exists" in combined
+    assert target.read_text() == "existing content"  # not overwritten
+
+
+def test_init_himalaya_overwrites_with_force(tmp_path, monkeypatch):
+    target = tmp_path / "himalaya.toml"
+    target.write_text("existing content")
+    monkeypatch.setenv("SPARKCLI_HIMALAYA_CONFIG_PATH", str(target))
+    monkeypatch.setenv("SPARKCLI_STATE_DB_PATH", str(tmp_path / "state.db"))
+    result = runner.invoke(
+        app,
+        ["init-himalaya", "--config", "tests/fixtures/sample_config.toml", "--force"],
+    )
+    assert result.exit_code == 0
+    content = target.read_text(encoding="utf-8")
+    assert "existing content" not in content
+    assert "[accounts.boite1]" in content
+
+
+def test_help_lists_init_himalaya_command():
+    result = runner.invoke(app, ["--help"])
+    assert result.exit_code == 0
+    assert "init-himalaya" in result.stdout
