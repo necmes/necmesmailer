@@ -11,8 +11,9 @@ from sparkcli import __version__
 from sparkcli.config import ConfigError, load_settings
 from sparkcli.doctor import render_report, run_all_checks
 from sparkcli.himalaya_config import write_himalaya_config
+from sparkcli.llm import LLMBackendError, OllamaUnavailableError
 from sparkcli.mail import MailAdapterError
-from sparkcli.runner import RunResult, UnknownMailboxError, run_pipeline
+from sparkcli.runner import ClassifiedPdf, RunResult, UnknownMailboxError, run_pipeline
 from sparkcli.state import init_db
 
 app = typer.Typer(
@@ -115,6 +116,33 @@ def init_himalaya(
     raise typer.Exit(0)
 
 
+def _print_classification_table(result: RunResult) -> None:
+    """Render the dry-run classification table to stdout (Success Criterion #1)."""
+    entries: list[tuple[str, ClassifiedPdf]] = [
+        (mb.name, c) for mb in result.per_mailbox for c in mb.classified
+    ]
+    if not entries:
+        return
+    typer.echo("")
+    typer.echo("Classification (dry-run):")
+    typer.echo(
+        f"  {'#':>3}  {'mailbox':<14}  {'invoice':<7}  {'doc_type':<12}  "
+        f"{'company':<24}  {'date':<10}  {'amb':<3}  {'conf':<5}"
+    )
+    typer.echo("  " + "-" * 90)
+    for i, (mbname, c) in enumerate(entries, start=1):
+        md = c.metadata
+        typer.echo(
+            f"  {i:>3}  {mbname:<14}  "
+            f"{'YES' if md.is_invoice else 'no':<7}  "
+            f"{md.document_type:<12}  "
+            f"{(md.company_normalized or md.company_raw)[:24]:<24}  "
+            f"{(md.invoice_date or '?'):<10}  "
+            f"{'AMB' if md.date_ambiguous else '':<3}  "
+            f"{md.confidence:<5.2f}"
+        )
+
+
 @app.command("run")
 def run(
     config: Annotated[
@@ -161,9 +189,23 @@ def run(
     except UnknownMailboxError as e:
         typer.secho(f"sparkcli: {e}", fg=typer.colors.RED, err=True)
         raise typer.Exit(2) from None
+    except LLMBackendError as e:
+        # Pre-flight failure (Ollama down, model missing, Claude key invalid).
+        # Success Criterion #5: clear error, exit before IMAP work (run_pipeline guarantees this).
+        typer.secho(f"sparkcli: LLM pre-flight failed: {e}", fg=typer.colors.RED, err=True)
+        if isinstance(e, OllamaUnavailableError) and "ollama serve" not in str(e):
+            typer.secho(
+                "sparkcli: hint: start Ollama with 'ollama serve'",
+                fg=typer.colors.YELLOW,
+                err=True,
+            )
+        raise typer.Exit(1) from None
     except MailAdapterError as e:
         typer.secho(f"sparkcli: mail adapter error: {e}", fg=typer.colors.RED, err=True)
         raise typer.Exit(1) from None
+
+    if dry_run and result.success:
+        _print_classification_table(result)
 
     raise typer.Exit(0 if result.success else 1)
 

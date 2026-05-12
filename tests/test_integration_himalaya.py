@@ -54,3 +54,43 @@ def test_run_dry_run_against_real_gmail_exits_cleanly() -> None:
     # No Python traceback should ever leak
     assert "Traceback" not in result.stdout
     assert "Traceback" not in result.stderr
+    # Phase 3: if any PDFs were classified, the dry-run table should appear
+    # (conditional assertion — this is a smoke test, not content-tied regression)
+    if "new_pdfs_classified=1" in result.stdout or "classified=1" in result.stdout:
+        assert "Classification (dry-run):" in result.stdout
+
+
+@pytest.mark.skipif(
+    os.environ.get("SPARKCLI_INTEGRATION") != "1"
+    or os.environ.get("SPARKCLI_OLLAMA_DOWN_TEST") != "1",
+    reason=(
+        "SPARKCLI_INTEGRATION=1 AND SPARKCLI_OLLAMA_DOWN_TEST=1 required. "
+        "Set SPARKCLI_OLLAMA_DOWN_TEST=1 only when Ollama is intentionally stopped."
+    ),
+)
+def test_run_fails_fast_when_ollama_down() -> None:
+    """Prove pre-flight ordering: Ollama-down error fires BEFORE any IMAP connection.
+
+    Prerequisites:
+    - SPARKCLI_INTEGRATION=1 set
+    - SPARKCLI_OLLAMA_DOWN_TEST=1 set
+    - Ollama must be stopped (e.g. `killall ollama` or `launchctl stop ollama`) before running
+    """
+    cfg = _user_config_path()
+    result = subprocess.run(
+        ["uv", "run", "sparkcli", "run", "--config", str(cfg)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 1, (
+        f"expected exit 1 (Ollama down). Got {result.returncode}. "
+        f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    )
+    combined = result.stdout + result.stderr
+    assert "LLM pre-flight failed" in combined, (
+        f"Expected 'LLM pre-flight failed' in output. Got:\n{combined}"
+    )
+    # Verify IMAP was NOT contacted (no himalaya-style connection logs)
+    assert "Connecting to imap" not in combined
+    assert "imap.gmail.com" not in combined

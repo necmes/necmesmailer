@@ -10,8 +10,9 @@ from typer.testing import CliRunner
 from sparkcli import __version__
 from sparkcli.cli import app
 from sparkcli.doctor import DoctorCheck
+from sparkcli.llm import ClaudeAuthError, InvoiceMetadata, OllamaUnavailableError
 from sparkcli.mail import MailAdapterError
-from sparkcli.runner import RunResult, UnknownMailboxError
+from sparkcli.runner import ClassifiedPdf, MailboxRunResult, RunResult, UnknownMailboxError
 
 runner = CliRunner()
 
@@ -295,4 +296,167 @@ def test_run_mail_adapter_error_exits_1_no_traceback(
     assert result.exit_code == 1
     combined = (result.output or "") + (result.stderr or "")
     assert "auth failed" in combined
+    assert "Traceback" not in combined
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 Plan 03-02 — LLMBackendError mapping + dry-run classification table
+# ---------------------------------------------------------------------------
+
+
+def _make_invoice_metadata_fixture() -> InvoiceMetadata:
+    return InvoiceMetadata(
+        is_invoice=True,
+        document_type="invoice",
+        company_raw="Acme SAS",
+        company_normalized="Acme",
+        invoice_date="2026-05-12",
+        raw_date="2026-05-12",
+        date_ambiguous=False,
+        confidence=0.95,
+        reasoning="looks like an invoice",
+    )
+
+
+def _make_run_result_with_classification(
+    tmp_path: Path, dry_run: bool = True
+) -> RunResult:
+    """Build a RunResult containing one classified PDF for table rendering tests."""
+    md = _make_invoice_metadata_fixture()
+    classified_pdf = ClassifiedPdf(
+        mailbox_name="boite1",
+        message_id="msg@example",
+        pdf_path=tmp_path / "test.pdf",
+        metadata=md,
+    )
+    mb = MailboxRunResult(
+        name="boite1",
+        envelopes_found=1,
+        new_pdfs_downloaded=1,
+        new_pdfs_classified=1,
+        classified=[classified_pdf],
+    )
+    return RunResult(
+        success=True,
+        run_id="x",
+        run_dir=tmp_path,
+        dry_run=dry_run,
+        per_mailbox=[mb],
+    )
+
+
+def test_run_exits_1_on_llm_backend_error(tmp_path: Path, monkeypatch) -> None:
+    cfg = _make_run_config(tmp_path)
+
+    def fake_run_pipeline(settings, *, dry_run, mailbox_filter, **kwargs):
+        raise OllamaUnavailableError("Ollama not running at http://localhost:11434")
+
+    monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_run_pipeline)
+    result = runner.invoke(app, ["run", "--config", str(cfg)])
+    assert result.exit_code == 1
+    combined = (result.output or "") + (result.stderr or "")
+    assert "LLM pre-flight failed" in combined
+    assert "Traceback" not in combined
+
+
+def test_run_appends_ollama_serve_hint_on_ollama_unavailable(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _make_run_config(tmp_path)
+
+    def fake_run_pipeline(settings, *, dry_run, mailbox_filter, **kwargs):
+        raise OllamaUnavailableError("Ollama not running at http://localhost:11434")
+
+    monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_run_pipeline)
+    result = runner.invoke(app, ["run", "--config", str(cfg)])
+    combined = (result.output or "") + (result.stderr or "")
+    assert "ollama serve" in combined
+
+
+def test_run_does_not_append_hint_when_error_message_already_mentions_ollama_serve(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _make_run_config(tmp_path)
+
+    def fake_run_pipeline(settings, *, dry_run, mailbox_filter, **kwargs):
+        raise OllamaUnavailableError("Ollama at host - run ollama serve to start")
+
+    monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_run_pipeline)
+    result = runner.invoke(app, ["run", "--config", str(cfg)])
+    # Use result.output only (CliRunner mix_stderr=True so output already contains both)
+    assert result.output.count("ollama serve") == 1
+
+
+def test_run_dry_run_prints_classification_table(tmp_path: Path, monkeypatch) -> None:
+    cfg = _make_run_config(tmp_path)
+
+    def fake_run_pipeline(settings, *, dry_run, mailbox_filter, **kwargs):
+        return _make_run_result_with_classification(tmp_path, dry_run=True)
+
+    monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_run_pipeline)
+    result = runner.invoke(app, ["run", "--config", str(cfg), "--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert "Classification (dry-run):" in result.output
+    assert "Acme" in result.output
+    assert "2026-05-12" in result.output
+
+
+def test_run_dry_run_no_table_when_no_classifications(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _make_run_config(tmp_path)
+
+    def fake_run_pipeline(settings, *, dry_run, mailbox_filter, **kwargs):
+        return RunResult(success=True, run_id="x", run_dir=tmp_path, dry_run=True)
+
+    monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_run_pipeline)
+    result = runner.invoke(app, ["run", "--config", str(cfg), "--dry-run"])
+    assert result.exit_code == 0
+    assert "Classification (dry-run):" not in result.output
+
+
+def test_run_non_dry_run_does_not_print_classification_table(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _make_run_config(tmp_path)
+
+    def fake_run_pipeline(settings, *, dry_run, mailbox_filter, **kwargs):
+        # Return classified entries but dry_run=False
+        return _make_run_result_with_classification(tmp_path, dry_run=False)
+
+    monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_run_pipeline)
+    result = runner.invoke(app, ["run", "--config", str(cfg)])
+    assert "Classification (dry-run):" not in result.output
+
+
+def test_run_exits_1_on_claude_auth_error(tmp_path: Path, monkeypatch) -> None:
+    cfg = _make_run_config(tmp_path)
+
+    def fake_run_pipeline(settings, *, dry_run, mailbox_filter, **kwargs):
+        raise ClaudeAuthError("Invalid Anthropic API key")
+
+    monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_run_pipeline)
+    result = runner.invoke(app, ["run", "--config", str(cfg)])
+    assert result.exit_code == 1
+    combined = (result.output or "") + (result.stderr or "")
+    assert "Invalid Anthropic API key" in combined
+    assert "Traceback" not in combined
+
+
+def test_run_exits_2_unchanged_for_unknown_mailbox(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Regression: Phase 2 contract preserved — UnknownMailboxError still maps to exit 2."""
+    cfg = _make_run_config(tmp_path)
+
+    def fake_run_pipeline(settings, *, dry_run, mailbox_filter, **kwargs):
+        raise UnknownMailboxError("boite99", ["boite1", "boite2"])
+
+    monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_run_pipeline)
+    result = runner.invoke(
+        app, ["run", "--config", str(cfg), "--mailbox", "boite99"]
+    )
+    assert result.exit_code == 2
+    combined = (result.output or "") + (result.stderr or "")
+    assert "boite99" in combined
     assert "Traceback" not in combined
