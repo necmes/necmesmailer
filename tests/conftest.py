@@ -12,7 +12,10 @@ import fitz
 import pytest
 
 
-def _make_text_pdf(tmp_path: Path, text: str = "Sample text for testing") -> Path:
+def _make_text_pdf(
+    tmp_path: Path,
+    text: str = "Facture n° 2026-001 / Acme SAS / Total HT: 99.99 EUR TVA 20% incluse",
+) -> Path:
     """Create a minimal single-page PDF with a text layer.
 
     Args:
