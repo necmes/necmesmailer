@@ -1,4 +1,4 @@
-"""sparkcli pipeline orchestrator — Phase 2: fetch + filter + download + dedup. No LLM / archive yet."""
+"""sparkcli pipeline orchestrator — Phase 3: fetch + filter + download + dedup + LLM classify."""
 
 from __future__ import annotations
 
@@ -11,7 +11,14 @@ import typer
 
 from sparkcli import state
 from sparkcli.config import MailboxConfig, SparkCliSettings
+from sparkcli.llm import (
+    InvoiceMetadata,
+    LLMBackend,
+    LLMBackendError,
+    make_llm_backend,
+)
 from sparkcli.mail import HimalayaAdapter, MailAdapter, MailAdapterError
+from sparkcli.pdf import PdfReadError, is_image_only
 
 PDF_EXT = ".pdf"
 
@@ -37,6 +44,20 @@ class MailboxRunResult:
     new_pdfs_downloaded: int = 0
     duplicate_pdfs_skipped: int = 0
     errors: int = 0
+    # Phase 3 additions (LLM classification + image-only gate)
+    unanalyzable: int = 0
+    new_pdfs_classified: int = 0
+    classified: list["ClassifiedPdf"] = field(default_factory=list)
+
+
+@dataclass
+class ClassifiedPdf:
+    """One classified PDF entry — used by CLI dry-run table renderer."""
+
+    mailbox_name: str
+    message_id: str
+    pdf_path: Path
+    metadata: InvoiceMetadata
 
 
 @dataclass
@@ -108,13 +129,17 @@ def run_pipeline(
     mailbox_filter: str | None = None,
     adapter: MailAdapter | None = None,
     run_dir_root: Path | None = None,
+    classifier: LLMBackend | None = None,
 ) -> RunResult:
-    """Fetch envelopes from configured mailboxes, download PDFs, dedup, optionally persist.
+    """Fetch envelopes from configured mailboxes, download PDFs, dedup, classify, persist.
 
     Pipeline:
+      0. Instantiate LLM classifier and run health_check BEFORE any IMAP work.
+         (LLM-05 / Success Criterion #5: Ollama-down error fires before IMAP connection.)
       1. Select mailboxes (apply --mailbox filter).
-      2. Make run_dir under /tmp/sparkcli/.
-      3. For each mailbox:
+      2. Build mail adapter (no network call yet).
+      3. Make run_dir under /tmp/sparkcli/.
+      4. For each mailbox:
          a. adapter.list_inbox_envelopes(mailbox)
          b. Filter out envelopes whose message_id is already in state DB (STATE-02).
          c. For each remaining envelope:
@@ -124,20 +149,34 @@ def run_pipeline(
             - For each PDF:
               * compute_sha256
               * if is_duplicate_pdf -> increment duplicate counter, skip
-              * if not dry_run -> state.mark_downloaded(message_id, mailbox.name, sha256)
-              * increment new_pdfs_downloaded counter (regardless of dry_run)
-      4. Print structured summary.
-      5. Return RunResult.
+              * if is_image_only -> increment unanalyzable, persist via mark_unanalyzable
+              * classifier.analyze_invoice(pdf_path) -> metadata or None
+              * if metadata is None -> increment unanalyzable, persist via mark_unanalyzable
+              * else: increment new_pdfs_classified, append to classified list
+              * if not dry_run -> state.mark_classified(...)
+      5. Print structured summary.
+      6. Return RunResult.
 
     Args:
+        classifier: optional injected LLMBackend (tests use a fake; production calls
+            make_llm_backend). health_check() is called once before the mailbox loop.
         adapter: optional injected MailAdapter (tests use a fake; production calls _build_adapter).
         run_dir_root: optional override for /tmp/sparkcli (tests use tmp_path).
-        dry_run: if True, never call state.mark_downloaded.
+        dry_run: if True, never call state.mark_classified / mark_unanalyzable.
         mailbox_filter: if set, only process that mailbox.
 
     Raises:
         UnknownMailboxError: mailbox_filter does not match any configured mailbox.
+        LLMBackendError: health_check() failed (Ollama down, model missing, invalid key).
+            Raised BEFORE any IMAP work — caller (CLI) maps to typer.Exit(1).
     """
+    # Phase 3: instantiate classifier and run health_check BEFORE any IMAP work.
+    # Per success criterion #5: Ollama-down / LLM config error fires before IMAP connection.
+    resolved_classifier: LLMBackend = (
+        classifier if classifier is not None else make_llm_backend(settings.llm)
+    )
+    resolved_classifier.health_check()  # raises LLMBackendError on failure → propagates to CLI
+
     mailboxes = _select_mailboxes(settings, mailbox_filter)
     resolved_adapter = adapter if adapter is not None else _build_adapter(settings)
     run_id, run_dir = make_run_dir(run_dir_root)
@@ -181,14 +220,62 @@ def run_pipeline(
                 if state.is_duplicate_pdf(settings.state_db_path, sha):
                     mbres.duplicate_pdfs_skipped += 1
                     continue
+
+                # Defense-in-depth image-only gate (PDF-02 + Success Criterion #3).
+                # Ollama backend also gates; this runner-level check ensures correctness
+                # even with a future backend that doesn't pre-screen.
+                try:
+                    image_only = is_image_only(pdf_path)
+                except PdfReadError:
+                    # Corrupt or unreadable PDF — treat as unanalyzable, non-fatal.
+                    image_only = True
+                if image_only:
+                    mbres.unanalyzable += 1
+                    mbres.new_pdfs_downloaded += 1  # still counts as downloaded
+                    if not dry_run:
+                        state.mark_unanalyzable(
+                            settings.state_db_path,
+                            envelope.message_id,
+                            mailbox.name,
+                            sha,
+                        )
+                    continue
+
+                # LLM classification — Phase 3 injection point.
+                metadata = resolved_classifier.analyze_invoice(pdf_path)
+                if metadata is None:
+                    # Backend returned None (validation failure / transport error logged).
+                    # Treat as unanalyzable so the email is not retried on next run.
+                    mbres.unanalyzable += 1
+                    mbres.new_pdfs_downloaded += 1
+                    if not dry_run:
+                        state.mark_unanalyzable(
+                            settings.state_db_path,
+                            envelope.message_id,
+                            mailbox.name,
+                            sha,
+                        )
+                    continue
+
+                # Successfully classified.
+                mbres.new_pdfs_downloaded += 1
+                mbres.new_pdfs_classified += 1
+                mbres.classified.append(
+                    ClassifiedPdf(
+                        mailbox_name=mailbox.name,
+                        message_id=envelope.message_id,
+                        pdf_path=pdf_path,
+                        metadata=metadata,
+                    )
+                )
                 if not dry_run:
-                    state.mark_downloaded(
+                    state.mark_classified(
                         settings.state_db_path,
                         envelope.message_id,
                         mailbox.name,
                         sha,
+                        metadata,
                     )
-                mbres.new_pdfs_downloaded += 1
 
         per_mailbox.append(mbres)
 
@@ -218,6 +305,8 @@ def _print_summary(
             f"[{m.name}]  envelopes={m.envelopes_found}  "
             f"already_processed={m.already_processed}  "
             f"new_pdfs={m.new_pdfs_downloaded}  "
+            f"classified={m.new_pdfs_classified}  "
+            f"unanalyzable={m.unanalyzable}  "
             f"duplicate_pdfs={m.duplicate_pdfs_skipped}  "
             f"errors={m.errors}"
         )
