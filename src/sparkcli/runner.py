@@ -14,7 +14,6 @@ from sparkcli.config import MailboxConfig, SparkCliSettings
 from sparkcli.llm import (
     InvoiceMetadata,
     LLMBackend,
-    LLMBackendError,
     make_llm_backend,
 )
 from sparkcli.mail import HimalayaAdapter, MailAdapter, MailAdapterError

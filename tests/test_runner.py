@@ -10,11 +10,10 @@ from pathlib import Path
 import pytest
 
 from sparkcli.config import MailboxConfig, SparkCliSettings
-from sparkcli.llm import InvoiceMetadata, LLMBackend, OllamaUnavailableError
+from sparkcli.llm import InvoiceMetadata, OllamaUnavailableError
 from sparkcli.mail.adapter import MailAdapter, MailAdapterError
 from sparkcli.mail.types import EmailEnvelope
 from sparkcli.runner import (
-    ClassifiedPdf,
     MailboxRunResult,
     UnknownMailboxError,
     compute_sha256,
