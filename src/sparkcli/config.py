@@ -1,0 +1,161 @@
+"""sparkcli configuration layer — Pydantic settings with TOML primary source + env override."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Literal
+
+import keyring
+from pydantic import BaseModel, SecretStr, field_validator
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+    TomlConfigSettingsSource,
+)
+
+
+class ConfigError(Exception):
+    """Raised when config.toml is missing, malformed, or fails validation.
+
+    Caller maps to exit code 2.
+    """
+
+
+class MailboxConfig(BaseModel):
+    """Configuration for a single Gmail mailbox."""
+
+    name: str
+    email: str
+    auth_type: Literal["app-password"] = "app-password"
+    password_source: Literal["env", "keyring"] = "env"
+    imap_host: str = "imap.gmail.com"
+    imap_port: int = 993
+
+
+class LLMConfig(BaseModel):
+    """LLM backend configuration."""
+
+    backend: Literal["ollama", "claude"] = "ollama"
+    ollama_model: str = "qwen2.5vl:7b"
+    ollama_host: str = "http://localhost:11434"
+    claude_model: str = "claude-haiku-4-5"
+    claude_api_key: SecretStr | None = None  # populated from env ANTHROPIC_API_KEY
+
+
+class OutputConfig(BaseModel):
+    """Output directory configuration."""
+
+    root: Path = Path("~/Downloads").expanduser()
+    subdir_template: str = "{mailbox_name}/{year}"
+
+    @field_validator("root", mode="before")
+    @classmethod
+    def expand_root(cls, v: object) -> Path:
+        return Path(str(v)).expanduser()
+
+
+class SparkCliSettings(BaseSettings):
+    """Top-level sparkcli settings loaded from TOML + env vars."""
+
+    mailboxes: list[MailboxConfig]  # REQUIRED — no default
+    llm: LLMConfig = LLMConfig()
+    output: OutputConfig = OutputConfig()
+    state_db_path: Path = Path("~/.sparkcli/state.db").expanduser()
+    himalaya_config_path: Path = Path("~/.config/sparkcli/himalaya.toml").expanduser()
+
+    model_config = SettingsConfigDict(
+        env_prefix="SPARKCLI_",
+        env_nested_delimiter="__",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="forbid",
+    )
+
+    @field_validator("state_db_path", "himalaya_config_path", mode="before")
+    @classmethod
+    def expand_path(cls, v: object) -> Path:
+        return Path(str(v)).expanduser()
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        # env vars override TOML — secrets can come via env (CFG-02)
+        # This method receives a fixed toml_file path; see load_settings for path logic.
+        # The TomlConfigSettingsSource is injected via _build_settings_cls in load_settings.
+        return (init_settings, env_settings, dotenv_settings)
+
+
+def load_settings(config_path: Path | None = None) -> SparkCliSettings:
+    """Load from config.toml (path resolved per priority) + env vars.
+
+    Path resolution order:
+    1. ``config_path`` argument if provided
+    2. ``SPARKCLI_CONFIG_PATH`` env var if set
+    3. Default: ``~/.config/sparkcli/config.toml``
+
+    Raises:
+        ConfigError: if the file is missing, malformed TOML, or fails Pydantic validation.
+    """
+    if config_path is not None:
+        resolved = Path(config_path).expanduser()
+    elif env_path := os.environ.get("SPARKCLI_CONFIG_PATH"):
+        resolved = Path(env_path).expanduser()
+    else:
+        resolved = Path("~/.config/sparkcli/config.toml").expanduser()
+
+    # Validate file existence before letting pydantic-settings silently produce defaults
+    if not resolved.exists():
+        raise ConfigError(
+            f"config file not found: {resolved}\n"
+            "Create one at that path or point to a custom path via --config or SPARKCLI_CONFIG_PATH."
+        )
+
+    try:
+        # Build a dynamic subclass that injects the correct toml_file path
+        class _DynamicSettings(SparkCliSettings):
+            @classmethod
+            def settings_customise_sources(
+                cls,
+                settings_cls: type[BaseSettings],
+                init_settings: PydanticBaseSettingsSource,
+                env_settings: PydanticBaseSettingsSource,
+                dotenv_settings: PydanticBaseSettingsSource,
+                file_secret_settings: PydanticBaseSettingsSource,
+            ) -> tuple[PydanticBaseSettingsSource, ...]:
+                return (
+                    init_settings,
+                    env_settings,
+                    dotenv_settings,
+                    TomlConfigSettingsSource(settings_cls, toml_file=resolved),
+                )
+
+        return _DynamicSettings()  # type: ignore[return-value]
+
+    except Exception as exc:
+        # Catch pydantic ValidationError, TOMLDecodeError, and any other parse failure
+        raise ConfigError(
+            f"failed to load config from {resolved}: {exc}"
+        ) from exc
+
+
+def get_mailbox_password(mailbox: MailboxConfig) -> str | None:
+    """Resolve the App Password for a mailbox.
+
+    Never logs or includes the password in any __repr__ or string format.
+
+    Returns:
+        The password string, or None if not found/unset.
+    """
+    if mailbox.password_source == "keyring":
+        return keyring.get_password("sparkcli", f"mailbox:{mailbox.name}:app-password")
+    # env path
+    env_var = f"SPARKCLI_{mailbox.name.upper()}_APP_PASSWORD"
+    return os.environ.get(env_var)

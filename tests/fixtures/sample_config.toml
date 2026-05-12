@@ -1,0 +1,28 @@
+[[mailboxes]]
+name = "boite1"
+email = "alice@gmail.com"
+auth_type = "app-password"
+password_source = "keyring"
+imap_host = "imap.gmail.com"
+imap_port = 993
+
+[[mailboxes]]
+name = "boite2"
+email = "bob@gmail.com"
+auth_type = "app-password"
+password_source = "env"
+imap_host = "imap.gmail.com"
+imap_port = 993
+
+[llm]
+backend = "ollama"
+ollama_model = "qwen2.5vl:7b"
+ollama_host = "http://localhost:11434"
+claude_model = "claude-haiku-4-5"
+
+[output]
+root = "~/Downloads"
+subdir_template = "{mailbox_name}/{year}"
+
+state_db_path = "~/.sparkcli/state.db"
+himalaya_config_path = "~/.config/sparkcli/himalaya.toml"
