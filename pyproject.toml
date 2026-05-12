@@ -7,7 +7,11 @@ authors = [
     { name = "Necmes", email = "me@necmes.com" }
 ]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "keyring>=25.7,<26.0",
+    "pydantic-settings>=2.14,<3.0",
+    "typer[all]>=0.25,<0.26",
+]
 
 [project.scripts]
 sparkcli = "sparkcli.cli:app"
@@ -15,3 +19,9 @@ sparkcli = "sparkcli.cli:app"
 [build-system]
 requires = ["uv_build>=0.11.13,<0.12.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0,<9.0",
+    "ruff>=0.6,<1.0",
+]
