@@ -1,4 +1,4 @@
-"""sparkcli CLI entry point — Typer app with --version, doctor (live), run (stub Phase 2), init-himalaya."""
+"""sparkcli CLI entry point — Typer app with --version, doctor (live), run, init-himalaya."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ from sparkcli import __version__
 from sparkcli.config import ConfigError, load_settings
 from sparkcli.doctor import render_report, run_all_checks
 from sparkcli.himalaya_config import write_himalaya_config
+from sparkcli.mail import MailAdapterError
+from sparkcli.runner import RunResult, UnknownMailboxError, run_pipeline
 from sparkcli.state import init_db
 
 app = typer.Typer(
@@ -114,10 +116,56 @@ def init_himalaya(
 
 
 @app.command("run")
-def run() -> None:
-    """Run the fetch → classify → validate → archive pipeline. STUB — implemented in Phase 2+."""
-    typer.echo("sparkcli run: Phase 2 TODO — no-op stub.")
-    raise typer.Exit(0)
+def run(
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", "-c", help="Path to sparkcli config.toml."),
+    ] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option(
+            "--dry-run",
+            help="Fetch and download PDFs to /tmp/sparkcli but do not write to state DB.",
+        ),
+    ] = False,
+    mailbox: Annotated[
+        str | None,
+        typer.Option(
+            "--mailbox",
+            "-m",
+            help="Limit run to a single mailbox by name (matches config.toml [[mailboxes]] name).",
+        ),
+    ] = None,
+) -> None:
+    """Fetch INBOX emails with PDF attachments, download to /tmp/sparkcli, dedup, optionally record state.
+
+    Phase 2 scope: fetch + download + state. Phase 3 adds LLM classification; Phase 4 adds archival.
+    """
+    settings = _load_settings_or_exit(config)
+    try:
+        init_db(settings.state_db_path)
+    except OSError as e:
+        typer.secho(
+            f"sparkcli: cannot create state DB at {settings.state_db_path}: {e}",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(2) from None
+
+    try:
+        result: RunResult = run_pipeline(
+            settings,
+            dry_run=dry_run,
+            mailbox_filter=mailbox,
+        )
+    except UnknownMailboxError as e:
+        typer.secho(f"sparkcli: {e}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(2) from None
+    except MailAdapterError as e:
+        typer.secho(f"sparkcli: mail adapter error: {e}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(1) from None
+
+    raise typer.Exit(0 if result.success else 1)
 
 
 if __name__ == "__main__":

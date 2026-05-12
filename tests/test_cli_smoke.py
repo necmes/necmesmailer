@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,6 +10,8 @@ from typer.testing import CliRunner
 from sparkcli import __version__
 from sparkcli.cli import app
 from sparkcli.doctor import DoctorCheck
+from sparkcli.mail import MailAdapterError
+from sparkcli.runner import RunResult, UnknownMailboxError
 
 runner = CliRunner()
 
@@ -32,10 +33,11 @@ def test_version_flag_prints_version_and_exits_zero() -> None:
     assert result.stdout.strip() == f"sparkcli {__version__}"
 
 
-def test_run_stub_exits_zero_with_phase2_message() -> None:
-    result = runner.invoke(app, ["run"])
+def test_run_help_lists_dry_run_and_mailbox_options() -> None:
+    result = runner.invoke(app, ["run", "--help"])
     assert result.exit_code == 0, result.output
-    assert "Phase 2 TODO" in result.stdout
+    assert "--dry-run" in result.stdout
+    assert "--mailbox" in result.stdout
 
 
 def test_doctor_no_config_exits_two_with_clean_error(tmp_path, monkeypatch) -> None:
@@ -179,3 +181,118 @@ def test_help_lists_init_himalaya_command():
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
     assert "init-himalaya" in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Plan 02-02 — run command wiring tests
+# ---------------------------------------------------------------------------
+
+
+def _make_run_config(tmp_path: Path) -> Path:
+    """Write a minimal valid config.toml for run command tests."""
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        '[[mailboxes]]\n'
+        'name = "boite1"\n'
+        'email = "a@gmail.com"\n'
+        'auth_type = "app-password"\n'
+        'password_source = "env"\n'
+        '[[mailboxes]]\n'
+        'name = "boite2"\n'
+        'email = "b@gmail.com"\n'
+        'auth_type = "app-password"\n'
+        'password_source = "env"\n'
+        f'state_db_path = "{tmp_path / "state.db"}"\n'
+        f'himalaya_config_path = "{tmp_path / "himalaya.toml"}"\n'
+    )
+    return cfg
+
+
+def test_run_missing_config_exits_2(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["run", "--config", str(tmp_path / "nonexistent.toml")])
+    assert result.exit_code == 2
+    combined = (result.output or "") + (result.stderr or "")
+    assert "config error" in combined.lower()
+    assert "Traceback" not in combined
+
+
+def test_run_invokes_run_pipeline_with_correct_args(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _make_run_config(tmp_path)
+    captured: dict = {}
+
+    def fake_run_pipeline(settings, *, dry_run, mailbox_filter, **kwargs):
+        captured["dry_run"] = dry_run
+        captured["mailbox_filter"] = mailbox_filter
+        return RunResult(
+            success=True, run_id="x", run_dir=tmp_path, dry_run=dry_run
+        )
+
+    monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_run_pipeline)
+    result = runner.invoke(
+        app,
+        ["run", "--config", str(cfg), "--dry-run", "--mailbox", "boite1"],
+    )
+    assert result.exit_code == 0, result.output
+    assert captured == {"dry_run": True, "mailbox_filter": "boite1"}
+
+
+def test_run_returns_zero_on_success(tmp_path: Path, monkeypatch) -> None:
+    cfg = _make_run_config(tmp_path)
+
+    def fake_run_pipeline(settings, *, dry_run, mailbox_filter, **kwargs):
+        return RunResult(
+            success=True, run_id="x", run_dir=tmp_path, dry_run=dry_run
+        )
+
+    monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_run_pipeline)
+    result = runner.invoke(app, ["run", "--config", str(cfg)])
+    assert result.exit_code == 0
+
+
+def test_run_returns_nonzero_on_failure(tmp_path: Path, monkeypatch) -> None:
+    cfg = _make_run_config(tmp_path)
+
+    def fake_run_pipeline(settings, *, dry_run, mailbox_filter, **kwargs):
+        return RunResult(
+            success=False, run_id="x", run_dir=tmp_path, dry_run=dry_run
+        )
+
+    monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_run_pipeline)
+    result = runner.invoke(app, ["run", "--config", str(cfg)])
+    assert result.exit_code == 1
+
+
+def test_run_unknown_mailbox_exits_2_no_traceback(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _make_run_config(tmp_path)
+
+    def fake_run_pipeline(settings, *, dry_run, mailbox_filter, **kwargs):
+        raise UnknownMailboxError("boite99", ["boite1", "boite2"])
+
+    monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_run_pipeline)
+    result = runner.invoke(
+        app, ["run", "--config", str(cfg), "--mailbox", "boite99"]
+    )
+    assert result.exit_code == 2
+    combined = (result.output or "") + (result.stderr or "")
+    assert "boite99" in combined
+    assert "Traceback" not in combined
+
+
+def test_run_mail_adapter_error_exits_1_no_traceback(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cfg = _make_run_config(tmp_path)
+
+    def fake_run_pipeline(settings, *, dry_run, mailbox_filter, **kwargs):
+        raise MailAdapterError("auth failed", mailbox="boite1")
+
+    monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_run_pipeline)
+    result = runner.invoke(app, ["run", "--config", str(cfg)])
+    assert result.exit_code == 1
+    combined = (result.output or "") + (result.stderr or "")
+    assert "auth failed" in combined
+    assert "Traceback" not in combined
