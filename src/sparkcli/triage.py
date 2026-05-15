@@ -39,11 +39,34 @@ class TriageResult:
 
 
 def _format_envelope(env: EmailEnvelope) -> str:
-    """One-line label for an envelope: subject | sender | date."""
+    """One-line label for an envelope: subject | PJ count | sender | date."""
     date_str = env.received_at.strftime("%m-%d %H:%M") if env.received_at else "?"
     sender = (env.sender_email or "?").split("@")[0]
     subj = (env.subject or "(no subject)").replace("\n", " ").replace("\r", " ")
-    return f"{subj[:60]:<60}  {sender[:20]:<20}  {date_str}"
+    if env.attachment_count is None:
+        pj = "  ?  "
+    elif env.attachment_count == 0:
+        pj = "     "
+    else:
+        pj = f"📎{env.attachment_count:<2}"
+    return f"{subj[:55]:<55}  {pj:<5}  {sender[:18]:<18}  {date_str}"
+
+
+def _populate_attachment_counts(
+    adapter: HimalayaAdapter, envelopes: list[EmailEnvelope]
+) -> None:
+    """Fill EmailEnvelope.attachment_count for each envelope via Himalaya message read.
+
+    One round-trip per envelope (sequential). Displays a progress line so the user
+    knows what's happening during the wait.
+    """
+    n = len(envelopes)
+    for i, env in enumerate(envelopes, start=1):
+        typer.echo(f"  Counting attachments {i}/{n}…", nl=False)
+        typer.echo("\r", nl=False)  # carriage return to overwrite
+        env.attachment_count = adapter.count_attachments(env)
+    # Clear the progress line
+    typer.echo(" " * 60 + "\r", nl=False)
 
 
 def _fetch_envelopes(
@@ -300,6 +323,7 @@ def triage_mailbox(
             )
             break
 
+        _populate_attachment_counts(adapter, envelopes)
         items = [_format_envelope(e) for e in envelopes]
         title = f" Triage [{mailbox.name}] — {len(envelopes)} email(s) INBOX "
 
@@ -411,6 +435,7 @@ def grab_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
             )
             break
 
+        _populate_attachment_counts(adapter, envelopes)
         items = [_format_envelope(e) for e in envelopes]
         title = f" Grab [{mailbox.name}] — {len(envelopes)} email(s) INBOX → {mailbox_dest} "
 

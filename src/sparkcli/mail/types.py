@@ -37,6 +37,10 @@ class EmailEnvelope(BaseModel):
     has_attachment: bool = (
         True  # always True after MAIL-02 filter; kept for completeness
     )
+    # Number of attachments detected via `himalaya message read` (counted from
+    # the `<#part type=... filename=...>` markers in the rendered output).
+    # None when not yet fetched; 0 when fetched and the email has no attachments.
+    attachment_count: int | None = None
     attachments: list[AttachmentInfo] = []
 
     @field_validator("message_id", mode="before")

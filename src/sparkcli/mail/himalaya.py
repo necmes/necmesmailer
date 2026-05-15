@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -95,6 +96,42 @@ class HimalayaAdapter(MailAdapter):
         )
         # Return all files written; caller filters by .pdf (Pitfall 4 / MAIL-02).
         return sorted(p for p in dest_dir.iterdir() if p.is_file())
+
+    def count_attachments(self, envelope: EmailEnvelope) -> int:
+        """Return number of attachments on an email.
+
+        Implementation: invokes `himalaya message read <id> --output json` and counts
+        `<#part type=... filename=...>` markers in the response. One round-trip per
+        envelope — caller should batch / show progress.
+
+        Returns 0 on error (no exception bubbled — count is best-effort).
+        """
+        cmd = self._base_cmd() + [
+            "message",
+            "read",
+            "-a",
+            envelope.mailbox_name,
+            envelope.himalaya_id,
+            "--output",
+            "json",
+        ]
+        try:
+            res = self._run(
+                cmd,
+                HEALTH_CHECK_TIMEOUT,
+                envelope.mailbox_name,
+                f"message read for envelope={envelope.himalaya_id}",
+            )
+        except MailAdapterError:
+            return 0
+        try:
+            body = json.loads(res.stdout)
+        except json.JSONDecodeError:
+            return 0
+        if not isinstance(body, str):
+            return 0
+        # Count `<#part ` markers — one per attachment in himalaya 1.2.0 output
+        return len(re.findall(r"<#part\s", body))
 
     def health_check(self, mailbox: MailboxConfig) -> None:
         cmd = self._base_cmd() + [
