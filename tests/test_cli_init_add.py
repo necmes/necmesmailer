@@ -1,0 +1,468 @@
+"""Tests for sparkcli init + add commands (Phase 5.1 — UX setup helpers).
+
+RED phase: all tests will fail until src/sparkcli/setup.py + cli.py wiring are implemented.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+import subprocess
+import tomllib
+from pathlib import Path
+from unittest.mock import MagicMock, call, patch
+
+import pytest
+from typer.testing import CliRunner
+
+from sparkcli.cli import app
+
+runner = CliRunner()
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _make_config_with_mailbox(tmp_path: Path) -> Path:
+    """Write a minimal valid config.toml that already has one mailbox."""
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        "# sparkcli config — managed by `sparkcli init` / `sparkcli add`\n"
+        "mailboxes = []\n"
+        "\n"
+        "[[mailboxes]]\n"
+        'name = "existing"\n'
+        'email = "existing@gmail.com"\n'
+        'auth_type = "app-password"\n'
+        'password_source = "keyring"\n'
+        'imap_host = "imap.gmail.com"\n'
+        "imap_port = 993\n"
+        'gmail_archive_folder = "[Gmail]/All Mail"\n'
+        "\n"
+        "[llm]\n"
+        'backend = "ollama"\n'
+        'ollama_model = "qwen2.5vl:7b"\n'
+        'ollama_host = "http://localhost:11434"\n'
+        'claude_model = "claude-haiku-4-5"\n'
+        "\n"
+        "[output]\n"
+        'root = "~/Downloads"\n'
+        'subdir_template = "{mailbox_name}/{year}"\n'
+        "\n"
+        f'state_db_path = "{tmp_path / "state.db"}"\n'
+        f'himalaya_config_path = "{tmp_path / "himalaya.toml"}"\n',
+        encoding="utf-8",
+    )
+    return cfg
+
+
+# ---------------------------------------------------------------------------
+# sparkcli init — filesystem creation tests
+# ---------------------------------------------------------------------------
+
+
+def test_init_creates_config_file_at_default_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """init creates config.toml at ~/.config/sparkcli/config.toml (via HOME monkeypatch)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    expected = tmp_path / ".config" / "sparkcli" / "config.toml"
+    result = runner.invoke(app, ["init"])
+    assert result.exit_code == 0, result.output
+    assert expected.exists(), f"Config file not created: {expected}"
+
+
+def test_init_creates_parent_dir_if_missing(tmp_path: Path) -> None:
+    """init creates ~/.config/sparkcli/ if it doesn't exist."""
+    cfg_path = tmp_path / "subdir" / "config.toml"
+    result = runner.invoke(app, ["init", "--config", str(cfg_path)])
+    assert result.exit_code == 0, result.output
+    assert cfg_path.parent.is_dir()
+    assert cfg_path.exists()
+
+
+def test_init_creates_state_db_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """init creates ~/.sparkcli/ for state.db."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    result = runner.invoke(app, ["init"])
+    assert result.exit_code == 0, result.output
+    state_dir = tmp_path / ".sparkcli"
+    assert state_dir.is_dir()
+
+
+def test_init_refuses_overwrite_without_force(tmp_path: Path) -> None:
+    """init exits 2 with clear message when config already exists and --force not set."""
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text("existing = true\n", encoding="utf-8")
+    result = runner.invoke(app, ["init", "--config", str(cfg_path)])
+    assert result.exit_code == 2, result.output
+    combined = (result.stdout or "") + (result.stderr or "")
+    assert "already exists" in combined
+    assert "--force" in combined
+    # File must be unchanged
+    assert cfg_path.read_text() == "existing = true\n"
+
+
+def test_init_force_overwrites_existing(tmp_path: Path) -> None:
+    """init --force overwrites an existing config file."""
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text("existing = true\n", encoding="utf-8")
+    result = runner.invoke(app, ["init", "--config", str(cfg_path), "--force"])
+    assert result.exit_code == 0, result.output
+    content = cfg_path.read_text(encoding="utf-8")
+    assert "existing = true" not in content
+    assert "mailboxes" in content
+
+
+def test_init_writes_valid_toml_loadable_by_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """init writes a TOML file that can be parsed (even with empty mailboxes)."""
+    cfg_path = tmp_path / "config.toml"
+    result = runner.invoke(app, ["init", "--config", str(cfg_path)])
+    assert result.exit_code == 0, result.output
+    # Should parse as valid TOML
+    content = cfg_path.read_text(encoding="utf-8")
+    parsed = tomllib.loads(content)
+    # Must have known sections
+    assert "llm" in parsed
+    assert "output" in parsed
+    assert "state_db_path" in parsed
+    assert "himalaya_config_path" in parsed
+
+
+# ---------------------------------------------------------------------------
+# sparkcli add — error path tests (no config, validation)
+# ---------------------------------------------------------------------------
+
+
+def test_add_fails_when_no_config_exists(tmp_path: Path) -> None:
+    """add exits 2 with a helpful message when no config.toml exists."""
+    missing = tmp_path / "nonexistent.toml"
+    result = runner.invoke(app, ["add", "--config", str(missing)])
+    assert result.exit_code == 2, result.output
+    combined = (result.stdout or "") + (result.stderr or "")
+    assert "init" in combined.lower()
+
+
+def test_add_validates_name_regex(tmp_path: Path) -> None:
+    """add rejects names that fail [a-z0-9_-]+ validation."""
+    cfg = tmp_path / "config.toml"
+    runner.invoke(app, ["init", "--config", str(cfg)])
+
+    # Invalid name: uppercase + spaces
+    result = runner.invoke(
+        app,
+        [
+            "add",
+            "--config", str(cfg),
+            "--name", "Boite 1",
+            "--email", "test@gmail.com",
+            "--password", "abcdefghijklmnop",
+            "--source", "env",
+        ],
+    )
+    assert result.exit_code != 0, result.output
+    combined = (result.stdout or "") + (result.stderr or "")
+    assert "invalid" in combined.lower() or "name" in combined.lower()
+
+    # Valid name: should proceed further (may fail on other grounds but not name)
+    result_valid = runner.invoke(
+        app,
+        [
+            "add",
+            "--config", str(cfg),
+            "--name", "boite1",
+            "--email", "test@gmail.com",
+            "--password", "abcdefghijklmnop",
+            "--source", "env",
+        ],
+    )
+    # Should not fail on name validation (may succeed or fail on other grounds)
+    combined_valid = (result_valid.stdout or "") + (result_valid.stderr or "")
+    assert "invalid name" not in combined_valid.lower()
+
+
+def test_add_validates_password_length_16_after_strip_spaces(tmp_path: Path) -> None:
+    """add rejects passwords that are not 16 chars after stripping spaces."""
+    cfg = tmp_path / "config.toml"
+    runner.invoke(app, ["init", "--config", str(cfg)])
+
+    # Too short: 15 chars
+    result = runner.invoke(
+        app,
+        [
+            "add",
+            "--config", str(cfg),
+            "--name", "boite1",
+            "--email", "test@gmail.com",
+            "--password", "abcdefghijklmno",  # 15 chars
+            "--source", "env",
+        ],
+    )
+    assert result.exit_code != 0, result.output
+    combined = (result.stdout or "") + (result.stderr or "")
+    assert "password" in combined.lower() or "16" in combined
+
+    # Exactly 16 with spaces (Google style "xxxx xxxx xxxx xxxx") should be accepted
+    result_spaced = runner.invoke(
+        app,
+        [
+            "add",
+            "--config", str(cfg),
+            "--name", "boite1",
+            "--email", "test@gmail.com",
+            "--password", "abcd efgh ijkl mnop",  # 16 chars + spaces → stripped = 16
+            "--source", "env",
+        ],
+    )
+    # Should NOT fail on password length (may succeed or fail for other reasons)
+    combined_spaced = (result_spaced.stdout or "") + (result_spaced.stderr or "")
+    assert "16" not in combined_spaced or "password" not in combined_spaced.lower()
+
+
+def test_add_rejects_duplicate_name(tmp_path: Path) -> None:
+    """add exits with error when a mailbox with the given name already exists."""
+    cfg = _make_config_with_mailbox(tmp_path)
+
+    result = runner.invoke(
+        app,
+        [
+            "add",
+            "--config", str(cfg),
+            "--name", "existing",
+            "--email", "other@gmail.com",
+            "--password", "abcdefghijklmnop",
+            "--source", "env",
+        ],
+    )
+    assert result.exit_code != 0, result.output
+    combined = (result.stdout or "") + (result.stderr or "")
+    assert "existing" in combined
+    assert "already" in combined.lower()
+
+
+# ---------------------------------------------------------------------------
+# sparkcli add — keyring + env secret storage tests
+# ---------------------------------------------------------------------------
+
+
+def test_add_keyring_invokes_security_with_correct_argv(tmp_path: Path) -> None:
+    """add --source keyring calls security add-generic-password with exact list argv."""
+    cfg = tmp_path / "config.toml"
+    runner.invoke(app, ["init", "--config", str(cfg)])
+
+    with patch("subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        result = runner.invoke(
+            app,
+            [
+                "add",
+                "--config", str(cfg),
+                "--name", "boite1",
+                "--email", "alice@gmail.com",
+                "--password", "abcdefghijklmnop",
+                "--source", "keyring",
+            ],
+        )
+    assert result.exit_code == 0, result.output
+
+    # Verify subprocess.run was called with the expected argv (list, no shell=True)
+    mock_run.assert_called_once()
+    call_args = mock_run.call_args
+    # First positional arg is the command list
+    cmd = call_args.args[0] if call_args.args else call_args.kwargs.get("args")
+    assert cmd == [
+        "security",
+        "add-generic-password",
+        "-s", "sparkcli-boite1",
+        "-a", "alice@gmail.com",
+        "-w", "abcdefghijklmnop",
+        "-U",
+    ]
+    # shell=True must never be used
+    assert call_args.kwargs.get("shell", False) is False
+
+
+def test_add_env_appends_to_env_file_with_chmod_600(tmp_path: Path) -> None:
+    """add --source env creates/appends to .env and sets chmod 600."""
+    cfg = tmp_path / "config.toml"
+    runner.invoke(app, ["init", "--config", str(cfg)])
+
+    # Patch himalaya config write to avoid needing full settings roundtrip
+    with patch("sparkcli.setup.write_himalaya_config"):
+        result = runner.invoke(
+            app,
+            [
+                "add",
+                "--config", str(cfg),
+                "--name", "boite1",
+                "--email", "alice@gmail.com",
+                "--password", "abcdefghijklmnop",
+                "--source", "env",
+            ],
+        )
+    assert result.exit_code == 0, result.output
+
+    env_file = cfg.parent / ".env"
+    assert env_file.exists()
+    content = env_file.read_text(encoding="utf-8")
+    assert "SPARKCLI_BOITE1_APP_PASSWORD=abcdefghijklmnop" in content
+
+    # Permissions: owner read+write only (0o600)
+    mode = stat.S_IMODE(env_file.stat().st_mode)
+    assert mode == 0o600, f"Expected 0o600, got {oct(mode)}"
+
+
+# ---------------------------------------------------------------------------
+# sparkcli add — TOML append + round-trip tests
+# ---------------------------------------------------------------------------
+
+
+def test_add_appends_mailbox_block_to_toml(tmp_path: Path) -> None:
+    """add appends a [[mailboxes]] block that survives a tomllib.loads round-trip."""
+    cfg = tmp_path / "config.toml"
+    runner.invoke(app, ["init", "--config", str(cfg)])
+
+    with patch("sparkcli.setup.write_himalaya_config"):
+        result = runner.invoke(
+            app,
+            [
+                "add",
+                "--config", str(cfg),
+                "--name", "boite1",
+                "--email", "alice@gmail.com",
+                "--password", "abcdefghijklmnop",
+                "--source", "env",
+            ],
+        )
+    assert result.exit_code == 0, result.output
+
+    content = cfg.read_text(encoding="utf-8")
+    parsed = tomllib.loads(content)
+    assert len(parsed["mailboxes"]) == 1
+    mb = parsed["mailboxes"][0]
+    assert mb["name"] == "boite1"
+    assert mb["email"] == "alice@gmail.com"
+    assert mb["auth_type"] == "app-password"
+    assert mb["password_source"] == "env"
+    assert mb["imap_host"] == "imap.gmail.com"
+    assert mb["imap_port"] == 993
+
+
+def test_add_french_locale_sets_archive_folder_tous_les_messages(tmp_path: Path) -> None:
+    """add --french-locale sets gmail_archive_folder to '[Gmail]/Tous les messages'."""
+    cfg = tmp_path / "config.toml"
+    runner.invoke(app, ["init", "--config", str(cfg)])
+
+    with patch("sparkcli.setup.write_himalaya_config"):
+        result = runner.invoke(
+            app,
+            [
+                "add",
+                "--config", str(cfg),
+                "--name", "boite1",
+                "--email", "alice@gmail.com",
+                "--password", "abcdefghijklmnop",
+                "--source", "env",
+                "--french-locale",
+            ],
+        )
+    assert result.exit_code == 0, result.output
+
+    content = cfg.read_text(encoding="utf-8")
+    parsed = tomllib.loads(content)
+    mb = parsed["mailboxes"][0]
+    assert mb["gmail_archive_folder"] == "[Gmail]/Tous les messages"
+
+
+# ---------------------------------------------------------------------------
+# sparkcli add — himalaya re-generation
+# ---------------------------------------------------------------------------
+
+
+def test_add_regenerates_himalaya_toml(tmp_path: Path) -> None:
+    """add calls write_himalaya_config after appending mailbox block."""
+    cfg = tmp_path / "config.toml"
+    runner.invoke(app, ["init", "--config", str(cfg)])
+
+    with patch("sparkcli.setup.write_himalaya_config") as mock_write:
+        result = runner.invoke(
+            app,
+            [
+                "add",
+                "--config", str(cfg),
+                "--name", "boite1",
+                "--email", "alice@gmail.com",
+                "--password", "abcdefghijklmnop",
+                "--source", "env",
+            ],
+        )
+    assert result.exit_code == 0, result.output
+    mock_write.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# sparkcli add — security: password must never appear in output
+# ---------------------------------------------------------------------------
+
+
+def test_add_never_logs_password(tmp_path: Path, capsys) -> None:
+    """The password string must never appear in stdout or stderr."""
+    cfg = tmp_path / "config.toml"
+    runner.invoke(app, ["init", "--config", str(cfg)])
+    secret = "s3cr3tpassw0rdXX"
+
+    with patch("sparkcli.setup.write_himalaya_config"):
+        result = runner.invoke(
+            app,
+            [
+                "add",
+                "--config", str(cfg),
+                "--name", "boite1",
+                "--email", "alice@gmail.com",
+                "--password", secret,
+                "--source", "env",
+            ],
+        )
+    combined = (result.stdout or "") + (result.stderr or "")
+    assert secret not in combined, "Password must NEVER appear in terminal output"
+
+
+# ---------------------------------------------------------------------------
+# sparkcli add — env var naming convention
+# ---------------------------------------------------------------------------
+
+
+def test_add_password_source_env_creates_dotenv_with_correct_var_name(tmp_path: Path) -> None:
+    """Env var name for mailbox 'my_acct' must be SPARKCLI_MY_ACCT_APP_PASSWORD."""
+    cfg = tmp_path / "config.toml"
+    runner.invoke(app, ["init", "--config", str(cfg)])
+
+    with patch("sparkcli.setup.write_himalaya_config"):
+        result = runner.invoke(
+            app,
+            [
+                "add",
+                "--config", str(cfg),
+                "--name", "my_acct",
+                "--email", "myacct@gmail.com",
+                "--password", "abcdefghijklmnop",
+                "--source", "env",
+            ],
+        )
+    assert result.exit_code == 0, result.output
+    env_file = cfg.parent / ".env"
+    content = env_file.read_text(encoding="utf-8")
+    assert "SPARKCLI_MY_ACCT_APP_PASSWORD=abcdefghijklmnop" in content
+
+
+# ---------------------------------------------------------------------------
+# sparkcli --help — smoke: new commands visible
+# ---------------------------------------------------------------------------
+
+
+def test_help_lists_init_and_add_commands() -> None:
+    """--help lists both 'init' and 'add' commands."""
+    result = runner.invoke(app, ["--help"])
+    assert result.exit_code == 0, result.output
+    assert "init" in result.stdout
+    assert "add" in result.stdout
