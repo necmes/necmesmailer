@@ -86,22 +86,28 @@ class OllamaBackend:
             InvoiceMetadata if the LLM responded with valid structured output.
             None on LLM transport error or invalid structured output.
         """
-        if is_image_only(pdf_path):
-            # Vision path — slow, used only when PDF has no text layer
+        # If user configured both models to the same vision model, force vision path always
+        # (best quality — model gets text layout context from the rendered image).
+        force_vision = self._text_model == self._vision_model
+
+        if force_vision or is_image_only(pdf_path):
             logger.info(
-                "image-only PDF — using vision model %s: %s",
+                "vision path — model %s: %s",
                 self._vision_model,
                 pdf_path,
             )
+            text = "" if is_image_only(pdf_path) else extract_text(pdf_path)
+            if len(text) > _TEXT_TRUNCATION_LIMIT:
+                text = text[:_TEXT_TRUNCATION_LIMIT]
             png_bytes = render_page_png(pdf_path, page_num=0, dpi=144)
             return self._call_ollama(
                 model=self._vision_model,
-                text="",
+                text=text,
                 images=[png_bytes],
                 pdf_path=pdf_path,
             )
 
-        # Text path — fast, no image rendering, no vision encoder
+        # Text-only fast path — used when text_model != vision_model
         text = extract_text(pdf_path)
         if len(text) > _TEXT_TRUNCATION_LIMIT:
             logger.info(
