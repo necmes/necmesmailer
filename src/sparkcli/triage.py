@@ -27,11 +27,15 @@ if TYPE_CHECKING:
 
 
 def _format_envelope(env: EmailEnvelope) -> str:
-    """One-line label for an envelope: date | sender | subject."""
-    date_str = env.received_at.strftime("%Y-%m-%d %H:%M") if env.received_at else "?"
-    sender = env.sender_email or "?"
+    """One-line label for an envelope: subject | sender | date.
+
+    Subject first because it's the most useful signal. Compact widths so it fits
+    in a narrow terminal without simple-term-menu truncating to invisibility.
+    """
+    date_str = env.received_at.strftime("%m-%d %H:%M") if env.received_at else "?"
+    sender = (env.sender_email or "?").split("@")[0]  # username only, shorter
     subj = (env.subject or "(no subject)").replace("\n", " ").replace("\r", " ")
-    return f"{date_str}  |  {sender[:30]:<30}  |  {subj[:80]}"
+    return f"{subj[:60]:<60}  {sender[:20]:<20}  {date_str}"
 
 
 def _fetch_envelopes(
@@ -67,9 +71,10 @@ def triage_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
             break
 
         items = [_format_envelope(e) for e in envelopes]
-        title = (
-            f"Triage [{mailbox.name}] — {len(envelopes)} email(s) INBOX\n"
-            "↑↓ navigate · space toggle · enter archive selected · r refresh · q quit"
+        title = f"Triage [{mailbox.name}] — {len(envelopes)} email(s) INBOX"
+        status_bar = (
+            "↑↓ / j k navigate  ·  space toggle  ·  enter archive sélectionnés"
+            "  ·  r refresh  ·  q / esc quit"
         )
         menu = TerminalMenu(
             items,
@@ -78,10 +83,14 @@ def triage_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
             multi_select_select_on_accept=False,
             multi_select_empty_ok=True,
             title=title,
+            status_bar=status_bar,
+            status_bar_style=("fg_yellow",),
             accept_keys=("enter", "r"),
             quit_keys=("escape", "q"),
-            clear_screen=False,
+            clear_screen=True,
             cycle_cursor=True,
+            menu_highlight_style=("bg_blue", "fg_yellow", "bold"),
+            menu_cursor_style=("fg_cyan", "bold"),
         )
 
         sel = menu.show()

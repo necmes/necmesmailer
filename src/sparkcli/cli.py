@@ -292,17 +292,26 @@ def init_himalaya(
     raise typer.Exit(0)
 
 
-def _pick_mailbox_interactive(mailboxes: list) -> str | None:
-    """Prompt user to pick a mailbox from configured list. Returns the chosen name, or None for ALL."""
+def _pick_mailbox_interactive(mailboxes: list, allow_all: bool = True) -> str | None:
+    """Prompt user to pick a mailbox.
+
+    Returns the chosen name, or None for ALL (only when allow_all=True).
+    When allow_all=False, only numeric choices are accepted (single mailbox required).
+    """
     typer.echo("")
     typer.echo("Mailboxes configurées :")
     for i, mb in enumerate(mailboxes, start=1):
         typer.echo(f"  {i}. {mb.name:<16} ({mb.email})")
-    typer.echo(f"  a. ALL ({len(mailboxes)} mailboxes)")
+    if allow_all:
+        typer.echo(f"  a. ALL ({len(mailboxes)} mailboxes)")
     typer.echo("")
+    prompt_text = (
+        "Choix (numéro ou 'a' pour ALL)" if allow_all else "Choix (numéro)"
+    )
+    default = "a" if allow_all else "1"
     while True:
-        choice = typer.prompt("Choix (numéro ou 'a' pour ALL)", default="a").strip().lower()
-        if choice in ("a", "all", ""):
+        choice = typer.prompt(prompt_text, default=default).strip().lower()
+        if allow_all and choice in ("a", "all", ""):
             return None
         if choice.isdigit():
             idx = int(choice)
@@ -355,13 +364,9 @@ def triage(
                     err=True,
                 )
                 raise typer.Exit(2)
-            chosen_name = _pick_mailbox_interactive(settings.mailboxes)
-            if chosen_name is None:
-                typer.secho(
-                    "sparkcli: triage operates on a single mailbox at a time. Pick one.",
-                    fg=typer.colors.YELLOW,
-                )
-                raise typer.Exit(2)
+            chosen_name = _pick_mailbox_interactive(
+                settings.mailboxes, allow_all=False
+            )
 
     target = next((mb for mb in settings.mailboxes if mb.name == chosen_name), None)
     if target is None:
