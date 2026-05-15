@@ -16,9 +16,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-# Max concurrent Himalaya subprocesses. Gmail allows ~15 IMAP connections per account;
-# 4 is a safe pace that yields ~4× speedup without rate-limit risk.
+# Max concurrent Himalaya subprocesses. Gmail allows ~15 IMAP connections per account.
+# - PARALLEL_WORKERS: mutating ops (archive/move) — conservative at 4.
+# - READ_WORKERS: read-only ops (message read for attachment count) — higher (~10) since
+#   no state mutation, just IMAP FETCH. ~2.5× faster initial render.
 PARALLEL_WORKERS = 4
+READ_WORKERS = 10
 
 import typer
 from prompt_toolkit import Application
@@ -62,11 +65,12 @@ def _populate_attachment_counts(
 ) -> None:
     """Fill EmailEnvelope.attachment_count via Himalaya message read in parallel.
 
-    Pool of `PARALLEL_WORKERS` worker threads → ~4× speedup vs sequential.
+    Pool of `READ_WORKERS` worker threads (read-only IMAP FETCH, safe to push higher
+    than mutating ops). ~2.5× faster than the previous 4-worker pool.
     """
     n = len(envelopes)
     done = 0
-    with ThreadPoolExecutor(max_workers=PARALLEL_WORKERS) as pool:
+    with ThreadPoolExecutor(max_workers=READ_WORKERS) as pool:
         futures = {
             pool.submit(adapter.count_attachments, env): env for env in envelopes
         }
