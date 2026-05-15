@@ -11,9 +11,14 @@ Lighter than `sparkcli run` — no LLM classification, no PDF download.
 from __future__ import annotations
 
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
+
+# Max concurrent Himalaya subprocesses. Gmail allows ~15 IMAP connections per account;
+# 4 is a safe pace that yields ~4× speedup without rate-limit risk.
+PARALLEL_WORKERS = 4
 
 import typer
 from prompt_toolkit import Application
@@ -55,17 +60,24 @@ def _format_envelope(env: EmailEnvelope) -> str:
 def _populate_attachment_counts(
     adapter: HimalayaAdapter, envelopes: list[EmailEnvelope]
 ) -> None:
-    """Fill EmailEnvelope.attachment_count for each envelope via Himalaya message read.
+    """Fill EmailEnvelope.attachment_count via Himalaya message read in parallel.
 
-    One round-trip per envelope (sequential). Displays a progress line so the user
-    knows what's happening during the wait.
+    Pool of `PARALLEL_WORKERS` worker threads → ~4× speedup vs sequential.
     """
     n = len(envelopes)
-    for i, env in enumerate(envelopes, start=1):
-        typer.echo(f"  Counting attachments {i}/{n}…", nl=False)
-        typer.echo("\r", nl=False)  # carriage return to overwrite
-        env.attachment_count = adapter.count_attachments(env)
-    # Clear the progress line
+    done = 0
+    with ThreadPoolExecutor(max_workers=PARALLEL_WORKERS) as pool:
+        futures = {
+            pool.submit(adapter.count_attachments, env): env for env in envelopes
+        }
+        for fut in as_completed(futures):
+            env = futures[fut]
+            try:
+                env.attachment_count = fut.result()
+            except Exception:  # noqa: BLE001 — best-effort, default to 0
+                env.attachment_count = 0
+            done += 1
+            typer.echo(f"  Counting attachments {done}/{n}…\r", nl=False)
     typer.echo(" " * 60 + "\r", nl=False)
 
 
@@ -354,19 +366,30 @@ def triage_mailbox(
         selected_envelopes = [envelopes[i] for i in result.selected]
         typer.echo(
             f"\n◆ Archive [{mailbox.name}] — {len(selected_envelopes)} email(s) → {folder}"
+            f"  (pool={PARALLEL_WORKERS})"
         )
+
+        def _archive_one(env: EmailEnvelope) -> tuple[EmailEnvelope, str | None]:
+            """Run move_to_archive; return (env, error_str_or_None)."""
+            try:
+                adapter.move_to_archive(env, folder)
+                return env, None
+            except MailAdapterError as exc:
+                return env, str(exc)
 
         success = 0
         failed = 0
-        for env in selected_envelopes:
-            label = _format_envelope(env)[:90]
-            try:
-                adapter.move_to_archive(env, folder)
-                typer.secho(f"  ✓ {label}", fg=typer.colors.GREEN)
-                success += 1
-            except MailAdapterError as exc:
-                typer.secho(f"  ✗ {label}  → {exc}", fg=typer.colors.RED)
-                failed += 1
+        with ThreadPoolExecutor(max_workers=PARALLEL_WORKERS) as pool:
+            futures = [pool.submit(_archive_one, env) for env in selected_envelopes]
+            for fut in as_completed(futures):
+                env, err = fut.result()
+                label = _format_envelope(env)[:90]
+                if err is None:
+                    typer.secho(f"  ✓ {label}", fg=typer.colors.GREEN)
+                    success += 1
+                else:
+                    typer.secho(f"  ✗ {label}  → {err}", fg=typer.colors.RED)
+                    failed += 1
 
         typer.echo(f"\nsparkcli: {success} archived, {failed} failed.")
         if not typer.confirm("Re-fetch and continue?", default=False):
@@ -470,38 +493,48 @@ def grab_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
 
         selected_envelopes = [envelopes[i] for i in result.selected]
         typer.echo(
-            f"\n◆ Download [{mailbox.name}] — {len(selected_envelopes)} email(s) → {mailbox_dest}"
+            f"\n◆ Download+Archive [{mailbox.name}] — "
+            f"{len(selected_envelopes)} email(s) → {mailbox_dest}  (pool={PARALLEL_WORKERS})"
         )
+
+        def _grab_one(env: EmailEnvelope) -> tuple[EmailEnvelope, str | None, str | None, list[Path]]:
+            """Download then archive. Returns (env, dl_err, arc_err, downloaded_paths)."""
+            try:
+                downloaded = adapter.download_attachments(env, mailbox_dest)
+            except MailAdapterError as exc:
+                return env, str(exc), None, []
+            try:
+                adapter.move_to_archive(env, folder)
+                return env, None, None, downloaded
+            except MailAdapterError as exc:
+                return env, None, str(exc), downloaded
 
         success_dl = 0
         success_archive = 0
         failed_dl = 0
         failed_archive = 0
 
-        for env in selected_envelopes:
-            label = _format_envelope(env)[:90]
-            # 1. Download attachments to mailbox subdir
-            try:
-                downloaded = adapter.download_attachments(env, mailbox_dest)
-            except MailAdapterError as exc:
-                typer.secho(f"  ✗ DL {label}  → {exc}", fg=typer.colors.RED)
-                failed_dl += 1
-                continue
-            if downloaded:
-                names = ", ".join(p.name for p in downloaded)
-                typer.secho(f"  ✓ DL  {label}  → {names}", fg=typer.colors.GREEN)
-            else:
-                typer.echo(f"  · DL  {label}  → no attachment")
-            success_dl += 1
-
-            # 2. Archive email (only after successful download)
-            try:
-                adapter.move_to_archive(env, folder)
-                typer.secho(f"  ✓ ARC {label}  → {folder}", fg=typer.colors.GREEN)
-                success_archive += 1
-            except MailAdapterError as exc:
-                typer.secho(f"  ✗ ARC {label}  → {exc}", fg=typer.colors.RED)
-                failed_archive += 1
+        with ThreadPoolExecutor(max_workers=PARALLEL_WORKERS) as pool:
+            futures = [pool.submit(_grab_one, env) for env in selected_envelopes]
+            for fut in as_completed(futures):
+                env, dl_err, arc_err, downloaded = fut.result()
+                label = _format_envelope(env)[:90]
+                if dl_err:
+                    typer.secho(f"  ✗ DL  {label}  → {dl_err}", fg=typer.colors.RED)
+                    failed_dl += 1
+                    continue
+                if downloaded:
+                    names = ", ".join(p.name for p in downloaded)
+                    typer.secho(f"  ✓ DL  {label}  → {names}", fg=typer.colors.GREEN)
+                else:
+                    typer.echo(f"  · DL  {label}  → no attachment")
+                success_dl += 1
+                if arc_err:
+                    typer.secho(f"  ✗ ARC {label}  → {arc_err}", fg=typer.colors.RED)
+                    failed_archive += 1
+                else:
+                    typer.secho(f"  ✓ ARC {label}  → {folder}", fg=typer.colors.GREEN)
+                    success_archive += 1
 
         typer.echo(
             f"\nsparkcli: downloaded {success_dl} email(s) "
