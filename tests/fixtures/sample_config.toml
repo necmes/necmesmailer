@@ -16,7 +16,8 @@ imap_port = 993
 
 [llm]
 backend = "ollama"
-ollama_model = "qwen2.5vl:7b"
+ollama_text_model = "qwen2.5:7b"
+ollama_vision_model = "qwen2.5vl:7b"
 ollama_host = "http://localhost:11434"
 claude_model = "claude-haiku-4-5"
 

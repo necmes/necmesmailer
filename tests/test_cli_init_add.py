@@ -42,7 +42,7 @@ def _make_config_with_mailbox(tmp_path: Path) -> Path:
         "\n"
         "[llm]\n"
         'backend = "ollama"\n'
-        'ollama_model = "qwen2.5vl:7b"\n'
+        'ollama_text_model = "qwen2.5:7b"\n''ollama_vision_model = "qwen2.5vl:7b"\n'
         'ollama_host = "http://localhost:11434"\n'
         'claude_model = "claude-haiku-4-5"\n'
         "\n"

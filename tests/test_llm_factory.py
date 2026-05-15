@@ -29,8 +29,10 @@ class TestMakeLLMBackend:
 
         assert isinstance(backend, OllamaBackend)
         assert isinstance(backend, LLMBackend)
-        assert hasattr(backend, "_model")
-        assert backend._model == "qwen2.5vl:7b"
+        assert hasattr(backend, "_text_model")
+        assert hasattr(backend, "_vision_model")
+        assert backend._text_model == "qwen2.5:7b"
+        assert backend._vision_model == "qwen2.5vl:7b"
 
     def test_make_llm_backend_returns_claude_when_api_key_set(self) -> None:
         """backend='claude' with api_key must return a ClaudeBackend."""

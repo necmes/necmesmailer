@@ -1,4 +1,8 @@
-"""Ollama backend for sparkcli.llm — local vision-model invoice classification.
+"""Ollama backend for sparkcli.llm — local model invoice classification.
+
+Routing strategy:
+- PDF with text layer (most invoices) → text model (qwen2.5:7b) — fast path, no image render
+- PDF without text layer (scanned/image-only) → vision model (qwen2.5vl:7b) — slow path
 
 Uses the ollama Python SDK exclusively (SDK-only, no subprocess).
 Implements the LLMBackend Protocol.
@@ -23,34 +27,35 @@ from sparkcli.pdf.processor import extract_text, is_image_only, render_page_png
 
 logger = logging.getLogger(__name__)
 
-# Maximum characters of PDF text passed to the LLM per call.
-# Truncation is logged so long invoices can be debugged.
 _TEXT_TRUNCATION_LIMIT = 8000
 
 
 class OllamaBackend:
-    """LLM backend that uses a local Ollama vision model for invoice classification.
+    """LLM backend that uses local Ollama models for invoice classification.
 
-    Satisfies the LLMBackend Protocol. Intended to be created via make_llm_backend().
+    Routes to text or vision model based on PDF content (see module docstring).
+    Satisfies the LLMBackend Protocol. Created via make_llm_backend().
     """
 
-    def __init__(self, host: str, model: str) -> None:
+    def __init__(self, host: str, text_model: str, vision_model: str) -> None:
         """Initialize OllamaBackend.
 
         Args:
             host: Ollama daemon base URL, e.g. "http://localhost:11434".
-            model: Model tag to use, e.g. "qwen2.5vl:7b".
+            text_model: Tag for text-only model, e.g. "qwen2.5:7b" (PDFs with text layer).
+            vision_model: Tag for vision model, e.g. "qwen2.5vl:7b" (image-only PDFs).
         """
         self._host = host
-        self._model = model
+        self._text_model = text_model
+        self._vision_model = vision_model
         self._client = ollama.Client(host=host)
 
     def health_check(self) -> None:
-        """Verify Ollama is running and the configured model is available.
+        """Verify Ollama is running and both configured models are available.
 
         Raises:
             OllamaUnavailableError: if the Ollama daemon is unreachable.
-            OllamaModelMissingError: if the configured model has not been pulled.
+            OllamaModelMissingError: if either model has not been pulled.
         """
         try:
             models = self._client.list()
@@ -60,31 +65,43 @@ class OllamaBackend:
             ) from exc
 
         available = [m.model for m in models.models]
-        if self._model not in available:
+        missing = [
+            m for m in (self._text_model, self._vision_model) if m not in available
+        ]
+        if missing:
             raise OllamaModelMissingError(
-                f"Model '{self._model}' not found. Pull with: ollama pull {self._model}"
+                f"Model(s) not found: {missing}. "
+                f"Pull with: {' && '.join(f'ollama pull {m}' for m in missing)}"
             )
 
     def analyze_invoice(self, pdf_path: Path) -> InvoiceMetadata | None:
-        """Classify a PDF as invoice and extract metadata using Ollama vision.
+        """Classify a PDF as invoice and extract metadata using Ollama.
 
-        Pre-flight gate: returns None immediately for image-only PDFs (LLM-05,
-        T-03-01-04) without making any LLM call.
+        Routes to text or vision model based on whether the PDF has a text layer.
 
         Args:
             pdf_path: Path to the PDF file to analyze.
 
         Returns:
             InvoiceMetadata if the LLM responded with valid structured output.
-            None if the PDF is image-only, the LLM response is invalid JSON, or
-            a transport error occurs.
+            None on LLM transport error or invalid structured output.
         """
-        # --- Gate: image-only check (must happen BEFORE LLM call) ---
         if is_image_only(pdf_path):
-            logger.info("image-only PDF skipped: %s", pdf_path)
-            return None
+            # Vision path — slow, used only when PDF has no text layer
+            logger.info(
+                "image-only PDF — using vision model %s: %s",
+                self._vision_model,
+                pdf_path,
+            )
+            png_bytes = render_page_png(pdf_path, page_num=0, dpi=144)
+            return self._call_ollama(
+                model=self._vision_model,
+                text="",
+                images=[png_bytes],
+                pdf_path=pdf_path,
+            )
 
-        # --- Extract text (all pages) ---
+        # Text path — fast, no image rendering, no vision encoder
         text = extract_text(pdf_path)
         if len(text) > _TEXT_TRUNCATION_LIMIT:
             logger.info(
@@ -94,40 +111,54 @@ class OllamaBackend:
                 pdf_path,
             )
             text = text[:_TEXT_TRUNCATION_LIMIT]
+        return self._call_ollama(
+            model=self._text_model,
+            text=text,
+            images=None,
+            pdf_path=pdf_path,
+        )
 
-        # --- Render page 0 as PNG for vision input ---
-        png_bytes = render_page_png(pdf_path, page_num=0, dpi=144)
-
-        # --- Build prompt ---
+    def _call_ollama(
+        self,
+        model: str,
+        text: str,
+        images: list[bytes] | None,
+        pdf_path: Path,
+    ) -> InvoiceMetadata | None:
+        """Invoke Ollama chat with structured output. Returns None on error."""
         prompt = USER_PROMPT_TEMPLATE.format(text=text)
+        user_msg: dict = {"role": "user", "content": prompt}
+        if images:
+            user_msg["images"] = images
 
-        # --- Call Ollama (with transport error protection) ---
         try:
             response = self._client.chat(
-                model=self._model,
+                model=model,
                 messages=[
                     {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": prompt, "images": [png_bytes]},
+                    user_msg,
                 ],
                 format=InvoiceMetadata.model_json_schema(),
                 options={"temperature": 0.0, "keep_alive": "10m"},
             )
         except Exception as exc:
             logger.warning(
-                "Ollama transport error for %s: %s — skipping", pdf_path, exc
+                "Ollama transport error for %s (model=%s): %s — skipping",
+                pdf_path,
+                model,
+                exc,
             )
             return None
 
-        # --- Parse structured output (T-03-01-01: ~6% validation failure rate) ---
         raw_content = response.message.content
         try:
             return InvoiceMetadata.model_validate_json(raw_content)
         except ValidationError as exc:
-            # Log raw content truncated to 500 chars (T-03-01-09: avoid log-flood)
             logger.warning(
-                "Ollama structured output validation failed for %s: %s "
+                "Ollama structured output validation failed for %s (model=%s): %s "
                 "— raw content (truncated): %s",
                 pdf_path,
+                model,
                 exc,
                 raw_content[:500],
             )

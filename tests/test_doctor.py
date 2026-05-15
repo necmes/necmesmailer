@@ -185,22 +185,17 @@ def test_check_imap_tls_fail_on_oserror():
 def test_run_all_checks_returns_one_imap_per_mailbox():
     settings = load_settings(FIXTURE)
     # The fixture has 2 mailboxes → expect himalaya + himalaya_config + ollama_running +
-    # ollama_model + 2×imap = 6 checks total
+    # 2×ollama_model (text+vision) + 2×imap = 7 checks total
     mock_checks = [
         DoctorCheck(name="Himalaya binary", status="pass", detail="version 1.2.0"),
         DoctorCheck(name="Himalaya config", status="skip", detail="not found"),
         DoctorCheck(name="Ollama running", status="fail", detail="unreachable"),
-        DoctorCheck(name="Ollama model", status="skip", detail="skipped"),
+        DoctorCheck(name="Ollama model", status="skip", detail="text"),
+        DoctorCheck(name="Ollama model", status="skip", detail="vision"),
         DoctorCheck(name="IMAP boite1", status="pass", detail="TLS OK"),
         DoctorCheck(name="IMAP boite2", status="pass", detail="TLS OK"),
     ]
 
-    call_count = 0
-
-    def fake_run_all_checks(s):
-        return mock_checks
-
-    # We call the real run_all_checks but mock each sub-check function
     with (
         patch(
             "sparkcli.doctor.check_himalaya_version",
@@ -216,16 +211,16 @@ def test_run_all_checks_returns_one_imap_per_mailbox():
         ),
         patch(
             "sparkcli.doctor.check_ollama_model",
-            return_value=mock_checks[3],
+            side_effect=[mock_checks[3], mock_checks[4]],
         ),
         patch(
             "sparkcli.doctor.check_imap_tls",
-            side_effect=[mock_checks[4], mock_checks[5]],
+            side_effect=[mock_checks[5], mock_checks[6]],
         ),
     ):
         results = run_all_checks(settings)
 
-    assert len(results) == 6
+    assert len(results) == 7
     imap_checks = [r for r in results if "IMAP" in r.name]
     assert len(imap_checks) == 2
 

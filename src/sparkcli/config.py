@@ -44,7 +44,10 @@ class LLMConfig(BaseModel):
     """LLM backend configuration."""
 
     backend: Literal["ollama", "claude"] = "ollama"
-    ollama_model: str = "qwen2.5vl:7b"
+    # Vision model — used when PDF has no text layer (image-only / scanned).
+    ollama_vision_model: str = "qwen2.5vl:7b"
+    # Text model — used when PDF has a text layer (fast path, no image rendering).
+    ollama_text_model: str = "qwen2.5:7b"
     ollama_host: str = "http://localhost:11434"
     claude_model: str = "claude-haiku-4-5"
     claude_api_key: SecretStr | None = None  # populated from env ANTHROPIC_API_KEY

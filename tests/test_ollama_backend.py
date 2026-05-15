@@ -43,22 +43,37 @@ def _make_backend() -> tuple[OllamaBackend, MagicMock]:
     with patch("sparkcli.llm.ollama_backend.ollama.Client") as mock_cls:
         mock_client = MagicMock()
         mock_cls.return_value = mock_client
-        backend = OllamaBackend(host="http://localhost:11434", model="qwen2.5vl:7b")
+        backend = OllamaBackend(
+            host="http://localhost:11434",
+            text_model="qwen2.5:7b",
+            vision_model="qwen2.5vl:7b",
+        )
     backend._client = mock_client
     return backend, mock_client
 
 
 class TestAnalyzeInvoice:
-    def test_analyze_invoice_short_circuits_on_image_only_pdf(
+    def test_analyze_invoice_routes_image_only_pdf_to_vision_model(
         self, image_only_pdf: Path
     ) -> None:
-        """analyze_invoice must return None without calling ollama for image-only PDFs."""
+        """analyze_invoice must invoke ollama with the VISION model for image-only PDFs.
+
+        Phase 5.1+: image-only PDFs no longer short-circuit to None — they are routed
+        to the vision model. Text-layer PDFs route to the text model (fast path).
+        """
         backend, mock_client = _make_backend()
+        mock_client.chat.return_value = SimpleNamespace(
+            message=SimpleNamespace(content=_VALID_JSON)
+        )
 
-        result = backend.analyze_invoice(image_only_pdf)
+        backend.analyze_invoice(image_only_pdf)
 
-        assert result is None
-        mock_client.chat.assert_not_called()
+        # ollama.chat WAS called with the VISION model
+        mock_client.chat.assert_called_once()
+        call_kwargs = mock_client.chat.call_args.kwargs
+        assert call_kwargs["model"] == "qwen2.5vl:7b"
+        # vision path sends images
+        assert call_kwargs["messages"][1].get("images") is not None
 
     def test_analyze_invoice_returns_metadata_on_valid_llm_response(
         self, text_pdf: Path
@@ -152,10 +167,13 @@ class TestHealthCheck:
             backend.health_check()
 
     def test_health_check_succeeds_when_model_present(self) -> None:
-        """No exception when the configured model is in the list."""
+        """No exception when both text + vision models are in the list."""
         backend, mock_client = _make_backend()
         mock_client.list.return_value = SimpleNamespace(
-            models=[SimpleNamespace(model="qwen2.5vl:7b")]
+            models=[
+                SimpleNamespace(model="qwen2.5:7b"),
+                SimpleNamespace(model="qwen2.5vl:7b"),
+            ]
         )
 
         backend.health_check()  # must not raise

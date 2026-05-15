@@ -27,7 +27,11 @@ def make_llm_backend(settings: LLMConfig) -> LLMBackend:
             Literal at parse time, but runtime mutation may bypass that check).
     """
     if settings.backend == "ollama":
-        return OllamaBackend(host=settings.ollama_host, model=settings.ollama_model)
+        return OllamaBackend(
+            host=settings.ollama_host,
+            text_model=settings.ollama_text_model,
+            vision_model=settings.ollama_vision_model,
+        )
 
     elif settings.backend == "claude":
         if settings.claude_api_key is None:

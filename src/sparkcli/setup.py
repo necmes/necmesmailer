@@ -33,7 +33,7 @@ _STARTER_CONFIG: dict = {
     "mailboxes": [],
     "llm": {
         "backend": "ollama",
-        "ollama_model": "qwen2.5vl:7b",
+        "ollama_text_model": "qwen2.5:7b","ollama_vision_model": "qwen2.5vl:7b",
         "ollama_host": "http://localhost:11434",
         "claude_model": "claude-haiku-4-5",
     },
@@ -84,7 +84,7 @@ def init_config(config_path: Path, *, force: bool = False) -> Path:
         "mailboxes": [],
         "llm": {
             "backend": "ollama",
-            "ollama_model": "qwen2.5vl:7b",
+            "ollama_text_model": "qwen2.5:7b","ollama_vision_model": "qwen2.5vl:7b",
             "ollama_host": "http://localhost:11434",
             "claude_model": "claude-haiku-4-5",
         },

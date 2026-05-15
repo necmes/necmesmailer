@@ -243,7 +243,8 @@ def run_all_checks(settings: SparkCliSettings) -> list[DoctorCheck]:
     checks.append(ollama_check)
 
     # 4. Ollama model (substring match per Pitfall 4)
-    checks.append(check_ollama_model(tags_payload, settings.llm.ollama_model))
+    checks.append(check_ollama_model(tags_payload, settings.llm.ollama_text_model))
+    checks.append(check_ollama_model(tags_payload, settings.llm.ollama_vision_model))
 
     # 5. IMAP TCP+TLS — one check per configured mailbox
     for mailbox in settings.mailboxes:

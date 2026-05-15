@@ -29,7 +29,8 @@ gmail_archive_folder = "[Gmail]/All Mail"
 # ---- LLM backend ----
 [llm]
 backend = "ollama"                       # "ollama" or "claude"
-ollama_model = "qwen2.5vl:7b"
+ollama_text_model = "qwen2.5:7b"          # text-layer PDFs (fast, ~3-5s/PDF)
+ollama_vision_model = "qwen2.5vl:7b"      # image-only / scanned PDFs (~20-30s/PDF)
 ollama_host = "http://localhost:11434"
 claude_model = "claude-haiku-4-5"
 # claude_api_key is read from env ANTHROPIC_API_KEY, never put it here.

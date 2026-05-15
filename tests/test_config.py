@@ -24,7 +24,8 @@ def test_loads_sample_config_with_two_mailboxes():
     assert settings.mailboxes[0].name == "boite1"
     assert settings.mailboxes[1].password_source == "env"
     assert settings.llm.backend == "ollama"
-    assert settings.llm.ollama_model == "qwen2.5vl:7b"
+    assert settings.llm.ollama_text_model == "qwen2.5:7b"
+    assert settings.llm.ollama_vision_model == "qwen2.5vl:7b"
 
 
 def test_missing_required_mailboxes_field_raises_config_error(tmp_path):
