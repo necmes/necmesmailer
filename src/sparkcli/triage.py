@@ -45,12 +45,13 @@ class TriageResult:
     selected: list[int] = field(default_factory=list)
 
 
-def _format_envelope(env: EmailEnvelope) -> str:
+def _format_envelope(env: EmailEnvelope, *, downloaded: bool = False) -> str:
     """One-line label for an envelope: subject | PJ count | sender | date.
 
     PJ field width is fixed at 4 *visual* cells. `📎` renders as 2 cells in most
     terminals but counts as 1 in `len()`, so Python f-string padding (`{pj:<5}`)
     would misalign rows that have/lack the emoji. Build the field by hand:
+    - downloaded:  "✅  "       (2 + 2 = 4 cells) — overrides PJ count display
     - no PJ:       "    "       (4 spaces)
     - unknown:     " ?  "       (4 cells)
     - 1 digit:     "📎N "       (2 + 1 + 1 = 4 cells)
@@ -59,7 +60,9 @@ def _format_envelope(env: EmailEnvelope) -> str:
     date_str = env.received_at.strftime("%m-%d %H:%M") if env.received_at else "?"
     sender = (env.sender_email or "?").split("@")[0]
     subj = (env.subject or "(no subject)").replace("\n", " ").replace("\r", " ")
-    if env.attachment_count is None:
+    if downloaded:
+        pj = "✅  "
+    elif env.attachment_count is None:
         pj = " ?  "
     elif env.attachment_count == 0:
         pj = "    "
@@ -558,6 +561,8 @@ def triage_mailbox(
                 downloaded = adapter.download_attachments(env, dest)
             except MailAdapterError as exc:
                 return False, str(exc)
+            # Swap row label to show green check (downloaded marker survives until refresh)
+            items[idx] = _format_envelope(env, downloaded=True)
             if not downloaded:
                 return True, "aucune PJ"
             return True, ", ".join(p.name for p in downloaded)
@@ -709,6 +714,7 @@ def grab_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
                 downloaded = adapter.download_attachments(env, mailbox_dest)
             except MailAdapterError as exc:
                 return False, str(exc)
+            items[idx] = _format_envelope(env, downloaded=True)
             if not downloaded:
                 return True, "aucune PJ"
             return True, ", ".join(p.name for p in downloaded)
