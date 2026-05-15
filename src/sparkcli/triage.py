@@ -47,17 +47,28 @@ class TriageResult:
 
 
 def _format_envelope(env: EmailEnvelope) -> str:
-    """One-line label for an envelope: subject | PJ count | sender | date."""
+    """One-line label for an envelope: subject | PJ count | sender | date.
+
+    PJ field width is fixed at 4 *visual* cells. `📎` renders as 2 cells in most
+    terminals but counts as 1 in `len()`, so Python f-string padding (`{pj:<5}`)
+    would misalign rows that have/lack the emoji. Build the field by hand:
+    - no PJ:       "    "       (4 spaces)
+    - unknown:     " ?  "       (4 cells)
+    - 1 digit:     "📎N "       (2 + 1 + 1 = 4 cells)
+    - 2 digits:    "📎NN"       (2 + 2 = 4 cells)
+    """
     date_str = env.received_at.strftime("%m-%d %H:%M") if env.received_at else "?"
     sender = (env.sender_email or "?").split("@")[0]
     subj = (env.subject or "(no subject)").replace("\n", " ").replace("\r", " ")
     if env.attachment_count is None:
-        pj = "  ?  "
+        pj = " ?  "
     elif env.attachment_count == 0:
-        pj = "     "
+        pj = "    "
+    elif env.attachment_count < 10:
+        pj = f"📎{env.attachment_count} "
     else:
-        pj = f"📎{env.attachment_count:<2}"
-    return f"{subj[:55]:<55}  {pj:<5}  {sender[:18]:<18}  {date_str}"
+        pj = f"📎{min(env.attachment_count, 99):02d}"
+    return f"{subj[:55]:<55}  {pj}  {sender[:18]:<18}  {date_str}"
 
 
 def _populate_attachment_counts(
