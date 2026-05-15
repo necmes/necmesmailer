@@ -30,7 +30,6 @@ def _make_config_with_mailbox(tmp_path: Path) -> Path:
     cfg = tmp_path / "config.toml"
     cfg.write_text(
         "# sparkcli config — managed by `sparkcli init` / `sparkcli add`\n"
-        "mailboxes = []\n"
         "\n"
         "[[mailboxes]]\n"
         'name = "existing"\n'

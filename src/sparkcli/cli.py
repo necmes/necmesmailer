@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 
@@ -20,7 +21,11 @@ from sparkcli.runner import (
     UserCancelledError,
     run_pipeline,
 )
+from sparkcli.setup import add_mailbox, init_config
 from sparkcli.state import init_db
+
+_NAME_RE = re.compile(r"^[a-z0-9_-]+$")
+_DEFAULT_CONFIG = Path("~/.config/sparkcli/config.toml")
 
 app = typer.Typer(
     name="sparkcli",
@@ -53,6 +58,170 @@ def main(
     if ctx.invoked_subcommand is None:
         typer.echo(ctx.get_help())
         raise typer.Exit(0)
+
+
+@app.command("init")
+def init(
+    config: Annotated[
+        Path | None,
+        typer.Option(
+            "--config",
+            "-c",
+            help="Path to write config.toml (default: ~/.config/sparkcli/config.toml).",
+        ),
+    ] = None,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Overwrite existing config (DANGER: loses existing mailboxes)."),
+    ] = False,
+) -> None:
+    """Create config dir + starter config.toml + state dir. Run once before `sparkcli add`."""
+    cfg_path = config if config is not None else _DEFAULT_CONFIG
+    try:
+        written = init_config(Path(cfg_path), force=force)
+    except FileExistsError as e:
+        typer.secho(f"sparkcli: {e}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(2) from None
+
+    typer.secho(f"sparkcli: config written to {written}", fg=typer.colors.GREEN)
+    typer.echo("Run `sparkcli add` to register your first Gmail account.")
+    raise typer.Exit(0)
+
+
+@app.command("add")
+def add(
+    config: Annotated[
+        Path | None,
+        typer.Option(
+            "--config",
+            "-c",
+            help="Path to config.toml (default: ~/.config/sparkcli/config.toml).",
+        ),
+    ] = None,
+    name: Annotated[
+        str | None,
+        typer.Option("--name", "-n", help="Mailbox name (lowercase, e.g. 'boite1')."),
+    ] = None,
+    email: Annotated[
+        str | None,
+        typer.Option("--email", "-e", help="Gmail address."),
+    ] = None,
+    password: Annotated[
+        str | None,
+        typer.Option("--password", "-p", help="16-char Gmail App Password (prefer interactive prompt)."),
+    ] = None,
+    source: Annotated[
+        str | None,
+        typer.Option("--source", "-s", help="Secret storage: keyring (default) or env."),
+    ] = None,
+    french_locale: Annotated[
+        bool,
+        typer.Option(
+            "--french-locale",
+            help="Use French Gmail archive folder '[Gmail]/Tous les messages'.",
+        ),
+    ] = False,
+) -> None:
+    """Register a Gmail mailbox: store App Password + append config + regenerate himalaya.toml."""
+    cfg_path = Path(config).expanduser() if config is not None else _DEFAULT_CONFIG.expanduser()
+
+    if not cfg_path.exists():
+        typer.secho(
+            f"sparkcli: no config found at {cfg_path}. Run `sparkcli init` first.",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(2) from None
+
+    # Interactive prompts for missing values
+    # -- name
+    if name is None:
+        while True:
+            name = typer.prompt("Mailbox name (lowercase, e.g. 'boite1')")
+            if _NAME_RE.match(name):
+                break
+            typer.secho(
+                f"Invalid name '{name}'. Must match ^[a-z0-9_-]+$.",
+                fg=typer.colors.RED,
+                err=True,
+            )
+    elif not _NAME_RE.match(name):
+        typer.secho(
+            f"sparkcli: invalid name '{name}'. Must match ^[a-z0-9_-]+$ "
+            "(lowercase letters, digits, hyphens, underscores).",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(2) from None
+
+    # -- email
+    if email is None:
+        email = typer.prompt("Gmail address")
+
+    # -- password
+    if password is None:
+        while True:
+            raw_pw = typer.prompt("Gmail App Password (16 chars, spaces allowed)", hide_input=True)
+            stripped = raw_pw.replace(" ", "")
+            if len(stripped) == 16:
+                password = raw_pw
+                break
+            typer.secho(
+                f"Password must be 16 characters (got {len(stripped)} after stripping spaces). "
+                "Google App Passwords are exactly 16 characters.",
+                fg=typer.colors.RED,
+                err=True,
+            )
+    else:
+        # Validate length provided via flag
+        stripped_check = password.replace(" ", "")
+        if len(stripped_check) != 16:
+            typer.secho(
+                f"sparkcli: invalid App Password: expected 16 characters after stripping spaces, "
+                f"got {len(stripped_check)}.",
+                fg=typer.colors.RED,
+                err=True,
+            )
+            raise typer.Exit(2) from None
+
+    # -- source
+    password_source: Literal["keyring", "env"]
+    if source is None:
+        source_input = typer.prompt("Password storage [keyring/env]", default="keyring")
+        password_source = "env" if source_input.strip().lower() == "env" else "keyring"
+    elif source.strip().lower() == "env":
+        password_source = "env"
+    else:
+        password_source = "keyring"
+
+    # -- french locale (if not passed as flag, skip interactive since default is False)
+    # (The flag is already False by default; interactive prompt only without --french-locale)
+
+    try:
+        total = add_mailbox(
+            cfg_path,
+            name=name,
+            email=email,
+            password=password,
+            password_source=password_source,
+            french_locale=french_locale,
+        )
+    except FileNotFoundError as e:
+        typer.secho(f"sparkcli: {e}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(2) from None
+    except ValueError as e:
+        typer.secho(f"sparkcli: {e}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(2) from None
+    except RuntimeError as e:
+        typer.secho(f"sparkcli: {e}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(1) from None
+
+    typer.secho(
+        f"sparkcli: mailbox '{name}' added. Total: {total} mailbox(es). "
+        "Run `sparkcli doctor` to verify.",
+        fg=typer.colors.GREEN,
+    )
+    raise typer.Exit(0)
 
 
 def _load_settings_or_exit(config_path: Path | None = None):
