@@ -291,6 +291,53 @@ def init_himalaya(
     raise typer.Exit(0)
 
 
+def _pick_mailbox_interactive(mailboxes: list) -> str | None:
+    """Prompt user to pick a mailbox from configured list. Returns the chosen name, or None for ALL."""
+    typer.echo("")
+    typer.echo("Mailboxes configurées :")
+    for i, mb in enumerate(mailboxes, start=1):
+        typer.echo(f"  {i}. {mb.name:<16} ({mb.email})")
+    typer.echo(f"  a. ALL ({len(mailboxes)} mailboxes)")
+    typer.echo("")
+    while True:
+        choice = typer.prompt("Choix (numéro ou 'a' pour ALL)", default="a").strip().lower()
+        if choice in ("a", "all", ""):
+            return None
+        if choice.isdigit():
+            idx = int(choice)
+            if 1 <= idx <= len(mailboxes):
+                return mailboxes[idx - 1].name
+        typer.secho("  → entrée invalide", fg=typer.colors.YELLOW)
+
+
+@app.command("mailboxes")
+def mailboxes(
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", "-c", help="Path to sparkcli config.toml."),
+    ] = None,
+) -> None:
+    """List configured Gmail mailboxes."""
+    settings = _load_settings_or_exit(config)
+    if not settings.mailboxes:
+        typer.secho(
+            "sparkcli: no mailboxes configured. Run `sparkcli add` to register one.",
+            fg=typer.colors.YELLOW,
+        )
+        raise typer.Exit(0)
+    typer.echo(f"sparkcli: {len(settings.mailboxes)} mailbox(es) configurée(s)")
+    typer.echo("")
+    typer.echo(
+        f"  {'#':>3}  {'name':<16}  {'email':<32}  {'auth':<14}  {'archive folder'}"
+    )
+    typer.echo("  " + "-" * 90)
+    for i, mb in enumerate(settings.mailboxes, start=1):
+        typer.echo(
+            f"  {i:>3}  {mb.name:<16}  {mb.email:<32}  "
+            f"{mb.password_source:<14}  {mb.gmail_archive_folder}"
+        )
+
+
 def _print_classification_table(result: RunResult) -> None:
     """Render the dry-run classification table to stdout (Success Criterion #1)."""
     entries: list[tuple[str, ClassifiedPdf]] = [
@@ -345,6 +392,14 @@ def run(
     Phase 2 scope: fetch + download + state. Phase 3 adds LLM classification; Phase 4 adds archival.
     """
     settings = _load_settings_or_exit(config)
+
+    # Interactive mailbox picker when no --mailbox flag, multiple mailboxes, and TTY available.
+    if mailbox is None and len(settings.mailboxes) > 1:
+        import sys
+
+        if sys.stdin.isatty():
+            mailbox = _pick_mailbox_interactive(settings.mailboxes)
+
     try:
         init_db(settings.state_db_path)
     except OSError as e:
