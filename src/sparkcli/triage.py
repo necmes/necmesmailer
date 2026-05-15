@@ -230,7 +230,7 @@ def _run_triage_menu(
         sel_info = f"  {len(selected)} sélectionné(s)"
         keys = (
             "↑↓/jk · space · a all · n none · enter batch · "
-            "e current · r read · F5 refresh · q quit"
+            "e archive · d download · r read · F5 refresh · q quit"
         )
         return FormattedText([
             ("class:status", keys + scroll_info + sel_info + msg_suffix),
@@ -347,16 +347,22 @@ def _run_triage_menu(
 
     @kb.add("d")
     def _(event):
-        """Read mode only: download attachments without archiving."""
+        """Download attachments of current row WITHOUT archiving. Works in both modes."""
         nonlocal last_msg
-        if mode != "read":
-            return
         if on_download_current is None:
             last_msg = "✗ download indisponible"
             event.app.invalidate()
             return
+        if mode == "read":
+            idx = read_idx
+        else:
+            if not items:
+                last_msg = "✗ liste vide"
+                event.app.invalidate()
+                return
+            idx = cursor
         try:
-            ok, info = on_download_current(read_idx)
+            ok, info = on_download_current(idx)
         except Exception as exc:  # noqa: BLE001 — surface as status, don't crash TUI
             last_msg = f"✗ erreur DL: {exc}"
             event.app.invalidate()
