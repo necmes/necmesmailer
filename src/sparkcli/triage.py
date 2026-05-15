@@ -10,6 +10,8 @@ Lighter than `sparkcli run` — no LLM classification, no PDF download.
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -43,6 +45,120 @@ TriageAction = Literal["archive", "refresh", "quit"]
 class TriageResult:
     action: TriageAction
     selected: list[int] = field(default_factory=list)
+
+
+def _sanitize_for_filename(s: str) -> str:
+    """Strip filesystem-illegal chars from a string, NFC-normalize, cap length.
+
+    Replaces `/ \\ : * ? " < > |` with `_`, collapses whitespace, strips trailing
+    dots/spaces (Windows-safe), caps at 60 chars. Returns "unknown" if empty.
+    """
+    s = unicodedata.normalize("NFC", s)
+    s = re.sub(r"[/\\:*?\"<>|]+", "_", s)
+    s = re.sub(r"\s+", " ", s).strip().strip(".")
+    return s[:60] or "unknown"
+
+
+def _build_dl_filename(env: EmailEnvelope, original: str) -> str:
+    """Compute the final filename: '<YYYY-MM-DD> <sender or domain><ext>'.
+
+    Sender resolution order:
+    1. `env.sender_name` if present and non-empty.
+    2. Domain part of `env.sender_email` (after `@`).
+    3. Full `sender_email` if no `@`.
+    4. "unknown".
+    """
+    date_str = env.received_at.strftime("%Y-%m-%d") if env.received_at else "unknown-date"
+    name = (env.sender_name or "").strip()
+    if not name:
+        email = env.sender_email or ""
+        name = email.split("@")[-1] if "@" in email else email
+    safe = _sanitize_for_filename(name) if name else "unknown"
+    ext = Path(original).suffix
+    return f"{date_str} {safe}{ext}"
+
+
+def _rename_downloaded(env: EmailEnvelope, files: list[Path]) -> list[Path]:
+    """Rename each path to the date+sender pattern. Collision-safe with `-2`, `-3` suffix.
+
+    Skips files whose new name equals the current name (already correct) and files that
+    no longer exist on disk (defensive — should not happen).
+    """
+    out: list[Path] = []
+    for src in files:
+        if not src.exists():
+            continue
+        target_name = _build_dl_filename(env, src.name)
+        dest = src.with_name(target_name)
+        if dest == src:
+            out.append(src)
+            continue
+        stem = Path(target_name).stem
+        ext = Path(target_name).suffix
+        i = 2
+        while dest.exists():
+            dest = src.with_name(f"{stem}-{i}{ext}")
+            i += 1
+        src.rename(dest)
+        out.append(dest)
+    return out
+
+
+def _download_and_rename(
+    adapter: HimalayaAdapter, env: EmailEnvelope, dest: Path
+) -> list[Path]:
+    """Download PJ then rename newly-written files. Returns the renamed paths.
+
+    Snapshots `dest` before download to identify which files are new (the adapter's
+    `download_attachments` returns *all* files in dest, not only just-written ones).
+    """
+    before = {p for p in dest.iterdir() if p.is_file()} if dest.exists() else set()
+    all_files = adapter.download_attachments(env, dest)
+    new_files = [p for p in all_files if p not in before]
+    return _rename_downloaded(env, new_files)
+
+
+def _download_pdf_only(
+    adapter: HimalayaAdapter, env: EmailEnvelope, dest: Path
+) -> list[Path]:
+    """Download all PJ from the envelope, KEEP only `.pdf`, delete the rest. Rename PDFs.
+
+    Himalaya has no per-PJ filter — we DL everything then prune. The non-PDF files are
+    only removed if they were *newly* written by this call (don't touch pre-existing).
+    """
+    before = {p for p in dest.iterdir() if p.is_file()} if dest.exists() else set()
+    all_files = adapter.download_attachments(env, dest)
+    new_files = [p for p in all_files if p not in before]
+    pdfs = [p for p in new_files if p.suffix.lower() == ".pdf"]
+    for p in new_files:
+        if p.suffix.lower() != ".pdf":
+            try:
+                p.unlink()
+            except OSError:
+                pass
+    return _rename_downloaded(env, pdfs)
+
+
+def _download_remaining(
+    adapter: HimalayaAdapter, env: EmailEnvelope, dest: Path
+) -> list[Path]:
+    """Second-pass download: keep non-PDF PJs, delete any re-downloaded PDFs (duplicates).
+
+    Use case: user pressed `d` once (got PDFs only) and presses `d` again. We re-invoke
+    Himalaya (no choice — no per-file CLI selector) and discard re-downloaded PDFs since
+    they're duplicates of the already-renamed ones from the first pass.
+    """
+    before = {p for p in dest.iterdir() if p.is_file()} if dest.exists() else set()
+    all_files = adapter.download_attachments(env, dest)
+    new_files = [p for p in all_files if p not in before]
+    non_pdfs = [p for p in new_files if p.suffix.lower() != ".pdf"]
+    for p in new_files:
+        if p.suffix.lower() == ".pdf":
+            try:
+                p.unlink()
+            except OSError:
+                pass
+    return _rename_downloaded(env, non_pdfs)
 
 
 def _format_envelope(env: EmailEnvelope, *, downloaded: bool = False) -> str:
@@ -115,7 +231,7 @@ def _run_triage_menu(
     viewport_rows: int,
     on_act_current: Callable[[int], bool] | None = None,
     on_read_current: Callable[[int], str | None] | None = None,
-    on_download_current: Callable[[int], tuple[bool, str]] | None = None,
+    on_download_current: Callable[[int, bool], tuple[bool, str]] | None = None,
 ) -> TriageResult:
     """Run the prompt_toolkit TUI and return the user's action.
 
@@ -141,6 +257,9 @@ def _run_triage_menu(
     read_content: list[str] = []
     read_offset = 0
     read_idx = -1
+    # Rows whose first `d` press already downloaded the PDFs. Second `d` press on the same
+    # row triggers `full=True` to grab remaining non-PDF attachments.
+    pdf_done: set[int] = set()
 
     # Helpers ----------------------------------------------------------------
 
@@ -222,7 +341,7 @@ def _run_triage_menu(
             scroll_info = f"  [ligne {line_from}-{line_to}/{total}]"
             keys = (
                 "↑↓/jk scroll · pgup/pgdn · g/G top/end · "
-                "d download · e archive+back · enter/q back"
+                "d=DL pdf (d·d=all) · e archive+back · enter/q back"
             )
             return FormattedText([("class:status", keys + scroll_info + msg_suffix)])
 
@@ -233,7 +352,7 @@ def _run_triage_menu(
         sel_info = f"  {len(selected)} sélectionné(s)"
         keys = (
             "↑↓/jk · space · a all · n none · enter batch · "
-            "e archive · d download · r read · F5 refresh · q quit"
+            "e archive · d=DL pdf (d·d=all) · r read · F5 refresh · q quit"
         )
         return FormattedText([
             ("class:status", keys + scroll_info + sel_info + msg_suffix),
@@ -350,7 +469,12 @@ def _run_triage_menu(
 
     @kb.add("d")
     def _(event):
-        """Download attachments of current row WITHOUT archiving. Works in both modes."""
+        """Download attachments of current row WITHOUT archiving. Works in both modes.
+
+        First `d` press on a row: PDF-only download.
+        Second `d` press on the same row: download remaining (non-PDF) attachments.
+        Third+ press: no-op with status message.
+        """
         nonlocal last_msg
         if on_download_current is None:
             last_msg = "✗ download indisponible"
@@ -364,13 +488,21 @@ def _run_triage_menu(
                 event.app.invalidate()
                 return
             idx = cursor
+        full = idx in pdf_done
         try:
-            ok, info = on_download_current(idx)
+            ok, info = on_download_current(idx, full)
         except Exception as exc:  # noqa: BLE001 — surface as status, don't crash TUI
             last_msg = f"✗ erreur DL: {exc}"
             event.app.invalidate()
             return
-        last_msg = (f"✓ DL: {info}" if ok else f"✗ DL: {info}")
+        if ok:
+            if full:
+                last_msg = f"✓ DL all: {info}"
+            else:
+                pdf_done.add(idx)
+                last_msg = f"✓ DL pdf: {info}  (d à nouveau = autres PJ)"
+        else:
+            last_msg = f"✗ DL: {info}"
         event.app.invalidate()
 
     @kb.add("e")
@@ -398,6 +530,10 @@ def _run_triage_menu(
             new_selected = {s if s < idx else s - 1 for s in selected}
             selected.clear()
             selected.update(new_selected)
+            pdf_done.discard(idx)
+            new_pdf = {s if s < idx else s - 1 for s in pdf_done}
+            pdf_done.clear()
+            pdf_done.update(new_pdf)
             if cursor >= len(items):
                 cursor = max(len(items) - 1, 0)
             if offset > 0 and offset + viewport_rows > len(items):
@@ -439,6 +575,10 @@ def _run_triage_menu(
         new_selected = {s if s < idx else s - 1 for s in selected}
         selected.clear()
         selected.update(new_selected)
+        pdf_done.discard(idx)
+        new_pdf = {s if s < idx else s - 1 for s in pdf_done}
+        pdf_done.clear()
+        pdf_done.update(new_pdf)
         # Adjust cursor and offset
         if cursor >= len(items):
             cursor = max(len(items) - 1, 0)
@@ -548,7 +688,7 @@ def triage_mailbox(
 
         triage_dl_root = Path(str(settings.output.root)).expanduser() if settings.output.root else None
 
-        def _download_current(idx: int) -> tuple[bool, str]:
+        def _download_current(idx: int, full: bool) -> tuple[bool, str]:
             if triage_dl_root is None:
                 return False, "output.root non configuré"
             dest = triage_dl_root / mailbox.name
@@ -558,13 +698,16 @@ def triage_mailbox(
                 return False, f"mkdir {dest}: {exc}"
             env = envelopes[idx]
             try:
-                downloaded = adapter.download_attachments(env, dest)
+                if full:
+                    downloaded = _download_remaining(adapter, env, dest)
+                else:
+                    downloaded = _download_pdf_only(adapter, env, dest)
             except MailAdapterError as exc:
                 return False, str(exc)
             # Swap row label to show green check (downloaded marker survives until refresh)
             items[idx] = _format_envelope(env, downloaded=True)
             if not downloaded:
-                return True, "aucune PJ"
+                return True, "aucun autre fichier" if full else "aucun PDF"
             return True, ", ".join(p.name for p in downloaded)
 
         result = _run_triage_menu(
@@ -694,7 +837,7 @@ def grab_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
             """
             env = envelopes[idx]
             try:
-                adapter.download_attachments(env, mailbox_dest)
+                _download_and_rename(adapter, env, mailbox_dest)
             except MailAdapterError:
                 return False
             try:
@@ -708,15 +851,18 @@ def grab_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
         def _read_current(idx: int) -> str | None:
             return adapter.read_message_body(envelopes[idx])
 
-        def _download_current(idx: int) -> tuple[bool, str]:
+        def _download_current(idx: int, full: bool) -> tuple[bool, str]:
             env = envelopes[idx]
             try:
-                downloaded = adapter.download_attachments(env, mailbox_dest)
+                if full:
+                    downloaded = _download_remaining(adapter, env, mailbox_dest)
+                else:
+                    downloaded = _download_pdf_only(adapter, env, mailbox_dest)
             except MailAdapterError as exc:
                 return False, str(exc)
             items[idx] = _format_envelope(env, downloaded=True)
             if not downloaded:
-                return True, "aucune PJ"
+                return True, "aucun autre fichier" if full else "aucun PDF"
             return True, ", ".join(p.name for p in downloaded)
 
         result = _run_triage_menu(
@@ -746,7 +892,7 @@ def grab_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
         def _grab_one(env: EmailEnvelope) -> tuple[EmailEnvelope, str | None, str | None, list[Path]]:
             """Download then archive. Returns (env, dl_err, arc_err, downloaded_paths)."""
             try:
-                downloaded = adapter.download_attachments(env, mailbox_dest)
+                downloaded = _download_and_rename(adapter, env, mailbox_dest)
             except MailAdapterError as exc:
                 return env, str(exc), None, []
             try:
