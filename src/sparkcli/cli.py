@@ -23,6 +23,7 @@ from sparkcli.runner import (
 )
 from sparkcli.setup import add_mailbox, init_config
 from sparkcli.state import init_db
+from sparkcli.triage import triage_mailbox
 
 _NAME_RE = re.compile(r"^[a-z0-9_-]+$")
 _DEFAULT_CONFIG = Path("~/.config/sparkcli/config.toml")
@@ -308,6 +309,70 @@ def _pick_mailbox_interactive(mailboxes: list) -> str | None:
             if 1 <= idx <= len(mailboxes):
                 return mailboxes[idx - 1].name
         typer.secho("  → entrée invalide", fg=typer.colors.YELLOW)
+
+
+@app.command("triage")
+def triage(
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", "-c", help="Path to sparkcli config.toml."),
+    ] = None,
+    mailbox: Annotated[
+        str | None,
+        typer.Option(
+            "--mailbox",
+            "-m",
+            help="Mailbox to triage (skips interactive picker).",
+        ),
+    ] = None,
+) -> None:
+    """Interactive TUI: list INBOX emails, multi-select, archive to Gmail All Mail.
+
+    Keybinds: ↑↓ navigate · space toggle · enter archive selected · r refresh · q quit.
+    Lighter than `sparkcli run` — no LLM, no PDF download. Pure email triage.
+    """
+    settings = _load_settings_or_exit(config)
+    if not settings.mailboxes:
+        typer.secho(
+            "sparkcli: no mailboxes configured. Run `sparkcli add` first.",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(2)
+
+    # Resolve which mailbox to triage
+    chosen_name: str | None = mailbox
+    if chosen_name is None:
+        if len(settings.mailboxes) == 1:
+            chosen_name = settings.mailboxes[0].name
+        else:
+            import sys
+
+            if not sys.stdin.isatty():
+                typer.secho(
+                    "sparkcli: triage requires a TTY (or pass --mailbox <name>).",
+                    fg=typer.colors.RED,
+                    err=True,
+                )
+                raise typer.Exit(2)
+            chosen_name = _pick_mailbox_interactive(settings.mailboxes)
+            if chosen_name is None:
+                typer.secho(
+                    "sparkcli: triage operates on a single mailbox at a time. Pick one.",
+                    fg=typer.colors.YELLOW,
+                )
+                raise typer.Exit(2)
+
+    target = next((mb for mb in settings.mailboxes if mb.name == chosen_name), None)
+    if target is None:
+        typer.secho(
+            f"sparkcli: mailbox '{chosen_name}' not found in config.",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(2)
+
+    triage_mailbox(settings, target)
 
 
 @app.command("mailboxes")
