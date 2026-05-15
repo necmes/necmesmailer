@@ -47,7 +47,7 @@ def test_move_to_archive_builds_correct_argv(tmp_path: Path) -> None:
     called_cmd = m.call_args.args[0]
     assert called_cmd[0] == "himalaya"
     assert "-c" in called_cmd and "-a" in called_cmd and "boite1" in called_cmd
-    assert called_cmd[-6:] == ["message", "move", "-a", "boite1", "42", "[Gmail]/All Mail"]
+    assert called_cmd[-6:] == ["message", "move", "-a", "boite1", "[Gmail]/All Mail", "42"]
 
 
 def test_move_to_archive_uses_folder_parameter(tmp_path: Path) -> None:
@@ -56,7 +56,8 @@ def test_move_to_archive_uses_folder_parameter(tmp_path: Path) -> None:
     env = _make_envelope()
     with patch("sparkcli.mail.himalaya.subprocess.run", return_value=_ok_completed()) as m:
         adapter.move_to_archive(env, "[Gmail]/Tous les messages")
-    assert m.call_args.args[0][-1] == "[Gmail]/Tous les messages"
+    # Folder is now second-to-last (before id) per Himalaya 1.2.0 `move <TARGET> <ID>` order
+    assert m.call_args.args[0][-2] == "[Gmail]/Tous les messages"
 
 
 def test_move_to_archive_raises_on_nonzero(tmp_path: Path) -> None:

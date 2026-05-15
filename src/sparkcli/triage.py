@@ -262,7 +262,9 @@ def _run_triage_menu(
     app: Application = Application(
         layout=layout,
         key_bindings=kb,
-        full_screen=False,
+        # full_screen=True so subprocess (Himalaya) warnings to /dev/tty don't
+        # garble the TUI mid-action.
+        full_screen=True,
         style=style,
         mouse_support=False,
     )

@@ -114,13 +114,14 @@ class HimalayaAdapter(MailAdapter):
         No shell=True (list argv, shell never True — T-04-02-02).
         Raises: MailAdapterError on non-zero exit, FileNotFoundError, or TimeoutExpired.
         """
+        # Himalaya 1.2.0 syntax: `message move <TARGET> <ID>...` — folder FIRST, id SECOND.
         cmd = self._base_cmd() + [
             "message",
             "move",
             "-a",
             envelope.mailbox_name,
-            envelope.himalaya_id,
             folder,
+            envelope.himalaya_id,
         ]
         self._run(
             cmd,
@@ -153,6 +154,7 @@ class HimalayaAdapter(MailAdapter):
                 text=True,
                 timeout=timeout,
                 check=False,
+                stdin=subprocess.DEVNULL,  # prevent tty access (TUI safety)
             )
         except FileNotFoundError as exc:
             raise MailAdapterError(
