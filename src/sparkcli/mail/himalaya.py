@@ -220,38 +220,11 @@ class HimalayaAdapter(MailAdapter):
         """
         if "message_id" in raw and raw["message_id"]:
             return str(raw["message_id"])
-        # Fallback: message read per envelope (costlier but correct for older himalaya)
-        cmd = self._base_cmd() + [
-            "message",
-            "read",
-            "-a",
-            mailbox_name,
-            str(raw["id"]),
-            "--output",
-            "json",
-        ]
-        res = self._run(
-            cmd,
-            HEALTH_CHECK_TIMEOUT,
-            mailbox_name,
-            f"message read fallback for envelope={raw['id']}",
-        )
-        try:
-            payload = json.loads(res.stdout)
-        except json.JSONDecodeError as exc:
-            raise MailAdapterError(
-                f"failed to parse message read JSON for envelope {raw['id']}",
-                mailbox=mailbox_name,
-            ) from exc
-        # message read JSON shape varies; look for Message-ID in headers or top-level
-        mid = (
-            payload.get("message_id")
-            or payload.get("headers", {}).get("Message-ID")
-            or payload.get("headers", {}).get("message-id")
-        )
-        if not mid:
-            raise MailAdapterError(
-                f"message read did not return Message-ID for envelope {raw['id']}",
-                mailbox=mailbox_name,
-            )
-        return str(mid)
+        # Fallback: synthesize a stable ID from the Himalaya/IMAP UID + mailbox.
+        # Himalaya 1.2.0 does NOT expose RFC 5322 Message-ID in `envelope list` JSON output,
+        # and `message read --output json` returns the raw email body as a JSON-encoded string
+        # (not structured headers). Gmail IMAP UIDs are stable per UIDVALIDITY epoch — sufficient
+        # for sparkcli idempotence as long as Gmail account config is unchanged.
+        # Synthesized form: `imap-uid-<id>@<mailbox>` — clearly non-RFC-5322 to avoid collisions
+        # with real Message-ID values.
+        return f"imap-uid-{raw['id']}@{mailbox_name}"
