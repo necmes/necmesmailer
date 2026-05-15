@@ -167,7 +167,7 @@ def prompt_validation(entries: list[ValidationEntry]) -> ParsedDecision:
     if not sys.stdin.isatty():
         typer.secho(
             "sparkcli: validation requires an interactive terminal. "
-            "Use --dry-run for non-interactive runs.",
+            "Use --dryrun for non-interactive runs.",
             fg=typer.colors.RED,
             err=True,
         )

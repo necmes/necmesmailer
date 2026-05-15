@@ -40,7 +40,7 @@ def test_doctor_passes_before_integration() -> None:
 def test_run_dry_run_against_real_gmail_exits_cleanly() -> None:
     cfg = _user_config_path()
     result = subprocess.run(
-        ["uv", "run", "sparkcli", "run", "--config", str(cfg), "--dry-run"],
+        ["uv", "run", "sparkcli", "run", "--config", str(cfg), "--dryrun"],
         capture_output=True,
         text=True,
         timeout=180,  # IMAP fetch + downloads may take a while
@@ -108,13 +108,13 @@ def test_run_fails_fast_when_ollama_down() -> None:
 def test_integration_archive_dry_run_does_not_archive(tmp_path) -> None:
     """End-to-end dry-run smoke. Must NOT actually archive any email.
 
-    Passes --dry-run so the validation gate and archive flow are skipped entirely.
+    Passes --dryrun so the validation gate and archive flow are skipped entirely.
     Verifies that the output does NOT contain '→ archived' (retry pass output).
     """
     cfg = _user_config_path()
     assert cfg.exists(), f"need {cfg} for integration test"
     result = subprocess.run(
-        ["uv", "run", "sparkcli", "run", "--config", str(cfg), "--dry-run"],
+        ["uv", "run", "sparkcli", "run", "--config", str(cfg), "--dryrun"],
         capture_output=True,
         text=True,
         timeout=180,

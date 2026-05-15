@@ -54,10 +54,10 @@ uv tool install .
 sparkcli init           # create config dir + starter config
 sparkcli add            # register first mailbox (interactive)
 sparkcli doctor         # verify prerequisites
-sparkcli run --dry-run  # preview classification
+sparkcli run --dryrun  # preview classification
 ```
 
-If `sparkcli doctor` shows all checks passing, you are ready. Run `sparkcli run --dry-run` to verify
+If `sparkcli doctor` shows all checks passing, you are ready. Run `sparkcli run --dryrun` to verify
 classification before writing anything permanent.
 
 ---
@@ -153,7 +153,7 @@ sparkcli init                    # creates config dir + starter config + state d
 sparkcli add                     # interactive: name, email, app password (hidden), keychain, French Y/N
 sparkcli add                     # repeat for second mailbox
 sparkcli doctor                  # verify all prerequisites
-sparkcli run --dry-run           # preview classification without writing anything
+sparkcli run --dryrun           # preview classification without writing anything
 sparkcli run                     # live pipeline with OK/KO validation prompt
 ```
 
@@ -194,7 +194,7 @@ sparkcli doctor --config ~/.config/sparkcli/config.toml
 ### Dry run — fetch + classify, no files written, no emails archived
 
 ```bash
-sparkcli run --dry-run --config ~/.config/sparkcli/config.toml
+sparkcli run --dryrun --config ~/.config/sparkcli/config.toml
 ```
 
 Displays a classification table (ID, mailbox, is_invoice, doc_type, company, invoice date,

@@ -327,7 +327,7 @@ def run(
     dry_run: Annotated[
         bool,
         typer.Option(
-            "--dry-run",
+            "--dryrun",
             help="Fetch and download PDFs to /tmp/sparkcli but do not write to state DB.",
         ),
     ] = False,

@@ -39,7 +39,7 @@ def test_version_flag_prints_version_and_exits_zero() -> None:
 def test_run_help_lists_dry_run_and_mailbox_options() -> None:
     result = runner.invoke(app, ["run", "--help"])
     assert result.exit_code == 0, result.output
-    assert "--dry-run" in result.stdout
+    assert "--dryrun" in result.stdout
     assert "--mailbox" in result.stdout
 
 
@@ -235,7 +235,7 @@ def test_run_invokes_run_pipeline_with_correct_args(
     monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_run_pipeline)
     result = runner.invoke(
         app,
-        ["run", "--config", str(cfg), "--dry-run", "--mailbox", "boite1"],
+        ["run", "--config", str(cfg), "--dryrun", "--mailbox", "boite1"],
     )
     assert result.exit_code == 0, result.output
     assert captured == {"dry_run": True, "mailbox_filter": "boite1"}
@@ -409,7 +409,7 @@ def test_run_dry_run_prints_classification_table(tmp_path: Path, monkeypatch) ->
         return _make_run_result_with_classification(tmp_path, dry_run=True)
 
     monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_run_pipeline)
-    result = runner.invoke(app, ["run", "--config", str(cfg), "--dry-run"])
+    result = runner.invoke(app, ["run", "--config", str(cfg), "--dryrun"])
     assert result.exit_code == 0, result.output
     assert "Classification (dry-run):" in result.output
     assert "Acme" in result.output
@@ -425,7 +425,7 @@ def test_run_dry_run_no_table_when_no_classifications(
         return RunResult(success=True, run_id="x", run_dir=tmp_path, dry_run=True)
 
     monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_run_pipeline)
-    result = runner.invoke(app, ["run", "--config", str(cfg), "--dry-run"])
+    result = runner.invoke(app, ["run", "--config", str(cfg), "--dryrun"])
     assert result.exit_code == 0
     assert "Classification (dry-run):" not in result.output
 
@@ -554,7 +554,7 @@ def test_run_dry_run_still_prints_classification_table_phase4(tmp_path: Path, mo
         return _make_run_result_with_classification(tmp_path, dry_run=True)
 
     monkeypatch.setattr("sparkcli.cli.run_pipeline", fake_run_pipeline)
-    result = runner.invoke(app, ["run", "--config", str(cfg), "--dry-run"])
+    result = runner.invoke(app, ["run", "--config", str(cfg), "--dryrun"])
     assert result.exit_code == 0, result.output
     assert "Classification (dry-run):" in result.output
 
