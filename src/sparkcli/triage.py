@@ -10,6 +10,7 @@ Lighter than `sparkcli run` — no LLM classification, no PDF download.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -60,6 +61,7 @@ def _run_triage_menu(
     items: list[str],
     title_text: str,
     viewport_rows: int,
+    on_act_current: Callable[[int], bool] | None = None,
 ) -> TriageResult:
     """Run the prompt_toolkit TUI and return the user's action.
 
@@ -67,11 +69,15 @@ def _run_triage_menu(
     - cursor: current highlighted index
     - offset: top visible item index (scroll position)
     - selected: indices of checked items
+    - `items` is mutated in-place when `e` (act on current) succeeds: the row is
+      removed. Caller must keep its parallel envelope list in sync via the
+      on_act_current callback (which both performs the action AND removes from
+      caller's list).
     """
     selected: set[int] = set()
     cursor = 0
     offset = 0
-    total = len(items)
+    last_msg: str = ""
 
     # Helpers ----------------------------------------------------------------
 
@@ -89,7 +95,7 @@ def _run_triage_menu(
 
     def render_list() -> FormattedText:
         parts: list[tuple[str, str]] = []
-        end = min(offset + viewport_rows, total)
+        end = min(offset + viewport_rows, len(items))
         for i in range(offset, end):
             is_cursor = i == cursor
             is_selected = i in selected
@@ -105,16 +111,18 @@ def _run_triage_menu(
         return FormattedText(parts)
 
     def render_status() -> FormattedText:
+        total_now = len(items)
         scroll_info = (
-            f" [{cursor + 1}/{total}]" if total else " [0/0]"
+            f" [{cursor + 1}/{total_now}]" if total_now else " [0/0]"
         )
         sel_info = f"  {len(selected)} sélectionné(s)"
         keys = (
-            "↑↓/jk navigate · space toggle · enter archive · "
-            "a all · n none · r refresh · q quit"
+            "↑↓/jk · space · a all · n none · enter batch · "
+            "e current · r refresh · q quit"
         )
+        msg_suffix = f"  | {last_msg}" if last_msg else ""
         return FormattedText([
-            ("class:status", keys + scroll_info + sel_info),
+            ("class:status", keys + scroll_info + sel_info + msg_suffix),
         ])
 
     # Keybindings ------------------------------------------------------------
@@ -125,7 +133,7 @@ def _run_triage_menu(
     @kb.add("j")
     def _(event):
         nonlocal cursor
-        if cursor < total - 1:
+        if cursor < len(items) - 1:
             cursor += 1
             _ensure_visible()
 
@@ -140,7 +148,7 @@ def _run_triage_menu(
     @kb.add("pagedown")
     def _(event):
         nonlocal cursor
-        cursor = min(cursor + viewport_rows, total - 1)
+        cursor = min(cursor + viewport_rows, len(items) - 1)
         _ensure_visible()
 
     @kb.add("pageup")
@@ -160,7 +168,7 @@ def _run_triage_menu(
     @kb.add("G")
     def _(event):
         nonlocal cursor
-        cursor = max(total - 1, 0)
+        cursor = max(len(items) - 1, 0)
         _ensure_visible()
 
     @kb.add("space")
@@ -172,11 +180,44 @@ def _run_triage_menu(
 
     @kb.add("a")
     def _(event):
-        selected.update(range(total))
+        selected.update(range(len(items)))
 
     @kb.add("n")
     def _(event):
         selected.clear()
+
+    @kb.add("e")
+    def _(event):
+        """Execute action on current cursor row, remove from list on success."""
+        nonlocal cursor, offset, last_msg
+        if on_act_current is None or not items:
+            return
+        idx = cursor
+        try:
+            ok = on_act_current(idx)
+        except Exception as exc:  # noqa: BLE001 — surface as status, don't crash TUI
+            last_msg = f"✗ erreur: {exc}"
+            return
+        if not ok:
+            last_msg = f"✗ échec ligne {idx + 1}"
+            return
+        # Remove from items + reindex selected set
+        del items[idx]
+        selected.discard(idx)
+        # Shift selected indices > removed down by 1
+        new_selected = {s if s < idx else s - 1 for s in selected}
+        selected.clear()
+        selected.update(new_selected)
+        # Adjust cursor and offset
+        if cursor >= len(items):
+            cursor = max(len(items) - 1, 0)
+        if offset > 0 and offset + viewport_rows > len(items):
+            offset = max(len(items) - viewport_rows, 0)
+        if not items:
+            last_msg = "✓ liste vide — quit"
+            event.app.exit(result=TriageResult(action="quit"))
+        else:
+            last_msg = f"✓ ligne traitée (reste {len(items)})"
 
     @kb.add("enter")
     def _(event):
@@ -248,7 +289,18 @@ def triage_mailbox(
 
         items = [_format_envelope(e) for e in envelopes]
         title = f" Triage [{mailbox.name}] — {len(envelopes)} email(s) INBOX "
-        result = _run_triage_menu(items, title, rows)
+
+        def _archive_current(idx: int) -> bool:
+            """Callback for `e` keybind: archive single envelope, remove from list on success."""
+            env = envelopes[idx]
+            try:
+                adapter.move_to_archive(env, folder)
+            except MailAdapterError:
+                return False
+            del envelopes[idx]
+            return True
+
+        result = _run_triage_menu(items, title, rows, on_act_current=_archive_current)
 
         if result.action == "refresh":
             continue
@@ -348,7 +400,26 @@ def grab_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
 
         items = [_format_envelope(e) for e in envelopes]
         title = f" Grab [{mailbox.name}] — {len(envelopes)} email(s) INBOX → {mailbox_dest} "
-        result = _run_triage_menu(items, title, rows)
+
+        def _grab_current(idx: int) -> bool:
+            """Callback for `e` keybind: download PJ + archive single envelope.
+
+            Removes envelope from list on full success (download + archive both pass).
+            """
+            env = envelopes[idx]
+            try:
+                adapter.download_attachments(env, mailbox_dest)
+            except MailAdapterError:
+                return False
+            try:
+                adapter.move_to_archive(env, folder)
+            except MailAdapterError:
+                # Download succeeded but archive failed — keep in list for retry
+                return False
+            del envelopes[idx]
+            return True
+
+        result = _run_triage_menu(items, title, rows, on_act_current=_grab_current)
 
         if result.action == "refresh":
             continue
