@@ -47,7 +47,7 @@ def test_move_to_archive_builds_correct_argv(tmp_path: Path) -> None:
     called_cmd = m.call_args.args[0]
     assert called_cmd[0] == "himalaya"
     assert "-c" in called_cmd and "-a" in called_cmd and "boite1" in called_cmd
-    assert called_cmd[-4:] == ["message", "move", "42", "[Gmail]/All Mail"]
+    assert called_cmd[-6:] == ["message", "move", "-a", "boite1", "42", "[Gmail]/All Mail"]
 
 
 def test_move_to_archive_uses_folder_parameter(tmp_path: Path) -> None:

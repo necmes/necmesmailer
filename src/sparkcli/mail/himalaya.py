@@ -36,9 +36,11 @@ class HimalayaAdapter(MailAdapter):
     # ----- public API (MailAdapter ABC) -----
 
     def list_inbox_envelopes(self, mailbox: MailboxConfig) -> list[EmailEnvelope]:
-        cmd = self._base_cmd(mailbox.name) + [
+        cmd = self._base_cmd() + [
             "envelope",
             "list",
+            "-a",
+            mailbox.name,
             "-f",
             "INBOX",
             "-s",
@@ -73,9 +75,11 @@ class HimalayaAdapter(MailAdapter):
     ) -> list[Path]:
         # Pitfall 3: dest dir MUST exist before himalaya is invoked.
         dest_dir.mkdir(parents=True, exist_ok=True)
-        cmd = self._base_cmd(envelope.mailbox_name) + [
+        cmd = self._base_cmd() + [
             "attachment",
             "download",
+            "-a",
+            envelope.mailbox_name,
             envelope.himalaya_id,
             "--downloads-dir",
             str(dest_dir),
@@ -90,9 +94,11 @@ class HimalayaAdapter(MailAdapter):
         return sorted(p for p in dest_dir.iterdir() if p.is_file())
 
     def health_check(self, mailbox: MailboxConfig) -> None:
-        cmd = self._base_cmd(mailbox.name) + [
+        cmd = self._base_cmd() + [
             "folder",
             "list",
+            "-a",
+            mailbox.name,
             "--output",
             "json",
         ]
@@ -105,9 +111,11 @@ class HimalayaAdapter(MailAdapter):
         No shell=True (list argv, shell never True — T-04-02-02).
         Raises: MailAdapterError on non-zero exit, FileNotFoundError, or TimeoutExpired.
         """
-        cmd = self._base_cmd(envelope.mailbox_name) + [
+        cmd = self._base_cmd() + [
             "message",
             "move",
+            "-a",
+            envelope.mailbox_name,
             envelope.himalaya_id,
             folder,
         ]
@@ -120,9 +128,9 @@ class HimalayaAdapter(MailAdapter):
 
     # ----- internals -----
 
-    def _base_cmd(self, account: str) -> list[str]:
-        """Build common prefix `himalaya -c <cfg> -a <account>`."""
-        return ["himalaya", "-c", self._cfg_path, "-a", account]
+    def _base_cmd(self) -> list[str]:
+        """Build common prefix `himalaya -c <cfg>`. `-a <account>` is subcommand-level (Himalaya 1.2.0)."""
+        return ["himalaya", "-c", self._cfg_path]
 
     def _run(
         self,
@@ -210,9 +218,11 @@ class HimalayaAdapter(MailAdapter):
         if "message_id" in raw and raw["message_id"]:
             return str(raw["message_id"])
         # Fallback: message read per envelope (costlier but correct for older himalaya)
-        cmd = self._base_cmd(mailbox_name) + [
+        cmd = self._base_cmd() + [
             "message",
             "read",
+            "-a",
+            mailbox_name,
             str(raw["id"]),
             "--output",
             "json",
