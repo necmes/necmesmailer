@@ -31,9 +31,15 @@ import typer
 from prompt_toolkit import Application
 from prompt_toolkit import prompt as pt_prompt
 from prompt_toolkit.completion import PathCompleter
+from prompt_toolkit.filters import Condition
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import HSplit, Layout, Window
+from prompt_toolkit.layout.containers import (
+    ConditionalContainer,
+    Float,
+    FloatContainer,
+)
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.styles import Style
 
@@ -436,10 +442,6 @@ def _run_triage_menu(
 
     def render_status() -> FormattedText:
         msg_suffix = f"  | {last_msg}" if last_msg else ""
-        if confirm_zip_idx is not None:
-            names = ", ".join(confirm_zip_names)
-            prompt = f"ZIP détecté: {names} — extraire ? [y]es / [n]o"
-            return FormattedText([("class:status", prompt + msg_suffix)])
         if mode == "read":
             total = len(read_content)
             line_from = read_offset + 1 if total else 0
@@ -463,6 +465,31 @@ def _run_triage_menu(
         return FormattedText([
             ("class:status", keys + scroll_info + sel_info + msg_suffix),
         ])
+
+    def render_popup() -> FormattedText:
+        """Centered popup overlay for ZIP confirm prompt."""
+        # Inner width = 60 (so the box renders 62 cols wide with border).
+        width = 60
+        names_str = ", ".join(confirm_zip_names) or "(aucun nom)"
+        # Truncate long names list to fit
+        if len(names_str) > width - 4:
+            names_str = names_str[: width - 7] + "..."
+        title = " Aucun PDF — ZIP détecté ".center(width, "─")
+        empty = " " * width
+        info = f"  {names_str}".ljust(width)
+        action = "  Extraire le contenu ?".ljust(width)
+        keys_line = "  [ y ]es  ·  [ n ]o / esc".ljust(width)
+        lines = [
+            f"┌{title}┐",
+            f"│{empty}│",
+            f"│{info}│",
+            f"│{empty}│",
+            f"│{action}│",
+            f"│{keys_line}│",
+            f"│{empty}│",
+            f"└{'─' * width}┘",
+        ]
+        return FormattedText([("class:popup", "\n".join(lines))])
 
     # Keybindings ------------------------------------------------------------
 
@@ -791,17 +818,33 @@ def _run_triage_menu(
 
     # Layout -----------------------------------------------------------------
 
-    layout = Layout(HSplit([
+    main = HSplit([
         Window(FormattedTextControl(render_title), height=1, style="class:title"),
         Window(FormattedTextControl(render_list), height=viewport_rows),
         Window(FormattedTextControl(render_status), height=1, style="class:status"),
-    ]))
+    ])
+    # Centered floating popup shown when a ZIP confirm prompt is pending. Width 62 cols
+    # (60 inner + 2 border), height 8 lines. Float() with no x/y centers automatically.
+    popup_window = Window(
+        FormattedTextControl(render_popup),
+        style="class:popup",
+        width=62,
+        height=8,
+    )
+    popup_float = Float(
+        content=ConditionalContainer(
+            popup_window,
+            filter=Condition(lambda: confirm_zip_idx is not None),
+        ),
+    )
+    layout = Layout(FloatContainer(content=main, floats=[popup_float]))
 
     style = Style.from_dict({
         "title": "bg:#005f87 #ffffff bold",
         "status": "bg:#444444 #ffff87",
         "cursor": "bg:#005faf #ffff00 bold",
         "item": "",
+        "popup": "bg:#aa0000 #ffffff bold",
     })
 
     app: Application = Application(
