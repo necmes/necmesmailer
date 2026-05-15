@@ -17,10 +17,9 @@ from pathlib import Path
 from typing import Literal
 
 # Max concurrent Himalaya subprocesses. Gmail allows ~15 IMAP connections per account.
-# - PARALLEL_WORKERS: mutating ops (archive/move) — conservative at 4.
-# - READ_WORKERS: read-only ops (message read for attachment count) — higher (~10) since
-#   no state mutation, just IMAP FETCH. ~2.5× faster initial render.
-PARALLEL_WORKERS = 4
+# Both pools set to 10 — near the safe ceiling. Mutating ops (archive/move) and read ops
+# (message read for attachment count) both benefit from the higher concurrency.
+PARALLEL_WORKERS = 10
 READ_WORKERS = 10
 
 import typer
