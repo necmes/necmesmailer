@@ -1,39 +1,46 @@
 """Interactive TUI to triage Gmail INBOX emails and archive selected ones via Himalaya.
 
-Lighter than `sparkcli run` — no LLM classification, no PDF download, no validation table.
-Pure email-list + multi-select + archive flow.
+Built on prompt_toolkit for full control:
+- Fixed configurable viewport (`triage.viewport_rows` in config.toml or `--rows` flag)
+- Smooth scrolling within viewport when items > viewport
+- Custom keybinds for r=refresh and q=quit
 
-Keybinds:
-- ↑ ↓ (or j k)   navigate
-- space          toggle selection
-- enter          archive selected emails to [Gmail]/All Mail (= "done" in Spark)
-- r              refresh email list (re-fetch from Gmail)
-- q              quit without archiving
+Lighter than `sparkcli run` — no LLM classification, no PDF download.
 """
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
 
 import typer
+from prompt_toolkit import Application
+from prompt_toolkit import prompt as pt_prompt
+from prompt_toolkit.completion import PathCompleter
+from prompt_toolkit.formatted_text import FormattedText
+from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.layout import HSplit, Layout, Window
+from prompt_toolkit.layout.controls import FormattedTextControl
+from prompt_toolkit.styles import Style
 
 from sparkcli.config import MailboxConfig, SparkCliSettings
 from sparkcli.mail import EmailEnvelope, MailAdapterError
 from sparkcli.mail.himalaya import HimalayaAdapter
 
-if TYPE_CHECKING:
-    pass
+TriageAction = Literal["archive", "refresh", "quit"]
+
+
+@dataclass
+class TriageResult:
+    action: TriageAction
+    selected: list[int] = field(default_factory=list)
 
 
 def _format_envelope(env: EmailEnvelope) -> str:
-    """One-line label for an envelope: subject | sender | date.
-
-    Subject first because it's the most useful signal. Compact widths so it fits
-    in a narrow terminal without simple-term-menu truncating to invisibility.
-    """
+    """One-line label for an envelope: subject | sender | date."""
     date_str = env.received_at.strftime("%m-%d %H:%M") if env.received_at else "?"
-    sender = (env.sender_email or "?").split("@")[0]  # username only, shorter
+    sender = (env.sender_email or "?").split("@")[0]
     subj = (env.subject or "(no subject)").replace("\n", " ").replace("\r", " ")
     return f"{subj[:60]:<60}  {sender[:20]:<20}  {date_str}"
 
@@ -49,16 +56,185 @@ def _fetch_envelopes(
         return []
 
 
-def triage_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
+def _run_triage_menu(
+    items: list[str],
+    title_text: str,
+    viewport_rows: int,
+) -> TriageResult:
+    """Run the prompt_toolkit TUI and return the user's action.
+
+    State:
+    - cursor: current highlighted index
+    - offset: top visible item index (scroll position)
+    - selected: indices of checked items
+    """
+    selected: set[int] = set()
+    cursor = 0
+    offset = 0
+    total = len(items)
+
+    # Helpers ----------------------------------------------------------------
+
+    def _ensure_visible() -> None:
+        nonlocal offset
+        if cursor < offset:
+            offset = cursor
+        elif cursor >= offset + viewport_rows:
+            offset = cursor - viewport_rows + 1
+
+    def render_title() -> FormattedText:
+        return FormattedText([
+            ("class:title", title_text),
+        ])
+
+    def render_list() -> FormattedText:
+        parts: list[tuple[str, str]] = []
+        end = min(offset + viewport_rows, total)
+        for i in range(offset, end):
+            is_cursor = i == cursor
+            is_selected = i in selected
+            marker = "[x]" if is_selected else "[ ]"
+            line = f"{marker} {items[i]}"
+            if is_cursor:
+                parts.append(("class:cursor", f"> {line}\n"))
+            else:
+                parts.append(("class:item", f"  {line}\n"))
+        # Pad with blank lines so the viewport always has constant height
+        for _ in range(viewport_rows - (end - offset)):
+            parts.append(("class:item", "\n"))
+        return FormattedText(parts)
+
+    def render_status() -> FormattedText:
+        scroll_info = (
+            f" [{cursor + 1}/{total}]" if total else " [0/0]"
+        )
+        sel_info = f"  {len(selected)} sélectionné(s)"
+        keys = (
+            "↑↓/jk navigate · space toggle · enter archive · "
+            "a all · n none · r refresh · q quit"
+        )
+        return FormattedText([
+            ("class:status", keys + scroll_info + sel_info),
+        ])
+
+    # Keybindings ------------------------------------------------------------
+
+    kb = KeyBindings()
+
+    @kb.add("down")
+    @kb.add("j")
+    def _(event):
+        nonlocal cursor
+        if cursor < total - 1:
+            cursor += 1
+            _ensure_visible()
+
+    @kb.add("up")
+    @kb.add("k")
+    def _(event):
+        nonlocal cursor
+        if cursor > 0:
+            cursor -= 1
+            _ensure_visible()
+
+    @kb.add("pagedown")
+    def _(event):
+        nonlocal cursor
+        cursor = min(cursor + viewport_rows, total - 1)
+        _ensure_visible()
+
+    @kb.add("pageup")
+    def _(event):
+        nonlocal cursor
+        cursor = max(cursor - viewport_rows, 0)
+        _ensure_visible()
+
+    @kb.add("home")
+    @kb.add("g")
+    def _(event):
+        nonlocal cursor
+        cursor = 0
+        _ensure_visible()
+
+    @kb.add("end")
+    @kb.add("G")
+    def _(event):
+        nonlocal cursor
+        cursor = max(total - 1, 0)
+        _ensure_visible()
+
+    @kb.add("space")
+    def _(event):
+        if cursor in selected:
+            selected.discard(cursor)
+        else:
+            selected.add(cursor)
+
+    @kb.add("a")
+    def _(event):
+        selected.update(range(total))
+
+    @kb.add("n")
+    def _(event):
+        selected.clear()
+
+    @kb.add("enter")
+    def _(event):
+        event.app.exit(result=TriageResult(action="archive", selected=sorted(selected)))
+
+    @kb.add("r")
+    def _(event):
+        event.app.exit(result=TriageResult(action="refresh"))
+
+    @kb.add("q")
+    @kb.add("escape")
+    @kb.add("c-c")
+    def _(event):
+        event.app.exit(result=TriageResult(action="quit"))
+
+    # Layout -----------------------------------------------------------------
+
+    layout = Layout(HSplit([
+        Window(FormattedTextControl(render_title), height=1, style="class:title"),
+        Window(FormattedTextControl(render_list), height=viewport_rows),
+        Window(FormattedTextControl(render_status), height=1, style="class:status"),
+    ]))
+
+    style = Style.from_dict({
+        "title": "bg:#005f87 #ffffff bold",
+        "status": "bg:#444444 #ffff87",
+        "cursor": "bg:#005faf #ffff00 bold",
+        "item": "",
+    })
+
+    app: Application = Application(
+        layout=layout,
+        key_bindings=kb,
+        full_screen=False,
+        style=style,
+        mouse_support=False,
+    )
+    result = app.run()
+    return result if isinstance(result, TriageResult) else TriageResult(action="quit")
+
+
+def triage_mailbox(
+    settings: SparkCliSettings,
+    mailbox: MailboxConfig,
+    viewport_rows: int | None = None,
+) -> None:
     """Run the interactive triage TUI for one mailbox.
 
     Loops: fetch → show menu → action → repeat (refresh) OR exit.
-    """
-    # Imported lazily so test collection doesn't fail in non-TTY CI.
-    from simple_term_menu import TerminalMenu
 
+    Args:
+        settings: full sparkcli config (used for adapter init).
+        mailbox: which mailbox to triage.
+        viewport_rows: override config's triage.viewport_rows.
+    """
     adapter = HimalayaAdapter(settings)
     folder = mailbox.gmail_archive_folder
+    rows = viewport_rows or settings.triage.viewport_rows
 
     while True:
         typer.echo(f"\n◆ Fetch [{mailbox.name}] — INBOX …")
@@ -71,47 +247,22 @@ def triage_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
             break
 
         items = [_format_envelope(e) for e in envelopes]
-        title = f"Triage [{mailbox.name}] — {len(envelopes)} email(s) INBOX"
-        status_bar = (
-            "↑↓ / j k navigate  ·  space toggle  ·  enter archive sélectionnés"
-            "  ·  r refresh  ·  q / esc quit"
-        )
-        menu = TerminalMenu(
-            items,
-            multi_select=True,
-            show_multi_select_hint=False,
-            multi_select_select_on_accept=False,
-            multi_select_empty_ok=True,
-            title=title,
-            status_bar=status_bar,
-            status_bar_style=("fg_yellow",),
-            accept_keys=("enter", "r"),
-            quit_keys=("escape", "q"),
-            clear_screen=True,
-            cycle_cursor=True,
-            menu_highlight_style=("bg_blue", "fg_yellow", "bold"),
-            menu_cursor_style=("fg_cyan", "bold"),
-        )
+        title = f" Triage [{mailbox.name}] — {len(envelopes)} email(s) INBOX "
+        result = _run_triage_menu(items, title, rows)
 
-        sel = menu.show()
-        key = menu.chosen_accept_key  # "enter" or "r" or None
-
-        if key == "r":
-            # User pressed r — refresh: re-loop and re-fetch
+        if result.action == "refresh":
             continue
 
-        if sel is None or key is None:
-            # User pressed q / escape: exit without action
+        if result.action == "quit":
             typer.echo("sparkcli: triage aborted, no archive done.")
             break
 
-        # Enter pressed → archive selected envelopes
-        if not sel:
+        # archive
+        if not result.selected:
             typer.echo("sparkcli: nothing selected, nothing archived.")
             break
 
-        # `sel` is tuple[int, ...] of selected indices when multi_select=True
-        selected_envelopes = [envelopes[i] for i in sel]
+        selected_envelopes = [envelopes[i] for i in result.selected]
         typer.echo(
             f"\n◆ Archive [{mailbox.name}] — {len(selected_envelopes)} email(s) → {folder}"
         )
@@ -119,7 +270,7 @@ def triage_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
         success = 0
         failed = 0
         for env in selected_envelopes:
-            label = _format_envelope(env)[:80]
+            label = _format_envelope(env)[:90]
             try:
                 adapter.move_to_archive(env, folder)
                 typer.secho(f"  ✓ {label}", fg=typer.colors.GREEN)
@@ -129,6 +280,124 @@ def triage_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
                 failed += 1
 
         typer.echo(f"\nsparkcli: {success} archived, {failed} failed.")
-        # After archive, ask whether to refresh and continue, or quit
+        if not typer.confirm("Re-fetch and continue?", default=False):
+            break
+
+
+def _resolve_download_dest(settings: SparkCliSettings) -> Path:
+    """Return the download destination directory.
+
+    Priority:
+    1. settings.output.root if set and the path exists OR can be created.
+    2. Otherwise: prompt user with PathCompleter autocomplete.
+    """
+    configured = settings.output.root
+    if configured:
+        configured = Path(str(configured)).expanduser()
+        try:
+            configured.mkdir(parents=True, exist_ok=True)
+            return configured
+        except OSError as exc:
+            typer.secho(
+                f"sparkcli: configured output path '{configured}' is invalid ({exc}). "
+                "Pick one:",
+                fg=typer.colors.YELLOW,
+            )
+
+    completer = PathCompleter(only_directories=True, expanduser=True)
+    while True:
+        raw = pt_prompt(
+            "Download dest path: ",
+            completer=completer,
+            complete_while_typing=True,
+        ).strip()
+        if not raw:
+            typer.secho("  → entrée vide", fg=typer.colors.YELLOW)
+            continue
+        dest = Path(raw).expanduser()
+        try:
+            dest.mkdir(parents=True, exist_ok=True)
+            return dest
+        except OSError as exc:
+            typer.secho(f"  → cannot create {dest} ({exc})", fg=typer.colors.YELLOW)
+
+
+def grab_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
+    """Interactive TUI: pick emails, download their attachments, archive after success.
+
+    Files are written under `<dest>/<mailbox_name>/` with their original filenames.
+    Subdir per mailbox prevents collisions across accounts.
+    """
+    adapter = HimalayaAdapter(settings)
+    folder = mailbox.gmail_archive_folder
+    rows = settings.triage.viewport_rows
+
+    base_dest = _resolve_download_dest(settings)
+    mailbox_dest = base_dest / mailbox.name
+    mailbox_dest.mkdir(parents=True, exist_ok=True)
+
+    while True:
+        typer.echo(f"\n◆ Fetch [{mailbox.name}] — INBOX …")
+        envelopes = _fetch_envelopes(adapter, mailbox)
+        if not envelopes:
+            typer.secho(
+                f"sparkcli: INBOX [{mailbox.name}] is empty or unreachable.",
+                fg=typer.colors.YELLOW,
+            )
+            break
+
+        items = [_format_envelope(e) for e in envelopes]
+        title = f" Grab [{mailbox.name}] — {len(envelopes)} email(s) INBOX → {mailbox_dest} "
+        result = _run_triage_menu(items, title, rows)
+
+        if result.action == "refresh":
+            continue
+        if result.action == "quit":
+            typer.echo("sparkcli: grab aborted.")
+            break
+        if not result.selected:
+            typer.echo("sparkcli: nothing selected.")
+            break
+
+        selected_envelopes = [envelopes[i] for i in result.selected]
+        typer.echo(
+            f"\n◆ Download [{mailbox.name}] — {len(selected_envelopes)} email(s) → {mailbox_dest}"
+        )
+
+        success_dl = 0
+        success_archive = 0
+        failed_dl = 0
+        failed_archive = 0
+
+        for env in selected_envelopes:
+            label = _format_envelope(env)[:90]
+            # 1. Download attachments to mailbox subdir
+            try:
+                downloaded = adapter.download_attachments(env, mailbox_dest)
+            except MailAdapterError as exc:
+                typer.secho(f"  ✗ DL {label}  → {exc}", fg=typer.colors.RED)
+                failed_dl += 1
+                continue
+            if downloaded:
+                names = ", ".join(p.name for p in downloaded)
+                typer.secho(f"  ✓ DL  {label}  → {names}", fg=typer.colors.GREEN)
+            else:
+                typer.echo(f"  · DL  {label}  → no attachment")
+            success_dl += 1
+
+            # 2. Archive email (only after successful download)
+            try:
+                adapter.move_to_archive(env, folder)
+                typer.secho(f"  ✓ ARC {label}  → {folder}", fg=typer.colors.GREEN)
+                success_archive += 1
+            except MailAdapterError as exc:
+                typer.secho(f"  ✗ ARC {label}  → {exc}", fg=typer.colors.RED)
+                failed_archive += 1
+
+        typer.echo(
+            f"\nsparkcli: downloaded {success_dl} email(s) "
+            f"({failed_dl} failed), archived {success_archive} email(s) "
+            f"({failed_archive} failed)."
+        )
         if not typer.confirm("Re-fetch and continue?", default=False):
             break

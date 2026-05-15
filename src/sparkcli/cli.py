@@ -23,7 +23,7 @@ from sparkcli.runner import (
 )
 from sparkcli.setup import add_mailbox, init_config
 from sparkcli.state import init_db
-from sparkcli.triage import triage_mailbox
+from sparkcli.triage import grab_mailbox, triage_mailbox
 
 _NAME_RE = re.compile(r"^[a-z0-9_-]+$")
 _DEFAULT_CONFIG = Path("~/.config/sparkcli/config.toml")
@@ -337,8 +337,8 @@ def triage(
 ) -> None:
     """Interactive TUI: list INBOX emails, multi-select, archive to Gmail All Mail.
 
-    Keybinds: ↑↓ navigate · space toggle · enter archive selected · r refresh · q quit.
-    Lighter than `sparkcli run` — no LLM, no PDF download. Pure email triage.
+    Viewport rows configurable via `triage.viewport_rows` in config.toml (default 20).
+    Keybinds: ↑↓/jk navigate · space toggle · a all · n none · enter archive · r refresh · q quit.
     """
     settings = _load_settings_or_exit(config)
     if not settings.mailboxes:
@@ -378,6 +378,67 @@ def triage(
         raise typer.Exit(2)
 
     triage_mailbox(settings, target)
+
+
+@app.command("grab")
+def grab(
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", "-c", help="Path to sparkcli config.toml."),
+    ] = None,
+    mailbox: Annotated[
+        str | None,
+        typer.Option(
+            "--mailbox",
+            "-m",
+            help="Mailbox to grab from (skips interactive picker).",
+        ),
+    ] = None,
+) -> None:
+    """Interactive TUI: select INBOX emails → download their PDF attachments + archive.
+
+    Download path: settings.output.root in config.toml (default ~/Downloads).
+    If the configured path is empty or doesn't exist, prompts with autocomplete picker.
+
+    Keybinds: ↑↓/jk navigate · space toggle · a all · n none · enter download+archive · r refresh · q quit.
+    """
+    settings = _load_settings_or_exit(config)
+    if not settings.mailboxes:
+        typer.secho(
+            "sparkcli: no mailboxes configured. Run `sparkcli add` first.",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(2)
+
+    chosen_name: str | None = mailbox
+    if chosen_name is None:
+        if len(settings.mailboxes) == 1:
+            chosen_name = settings.mailboxes[0].name
+        else:
+            import sys
+
+            if not sys.stdin.isatty():
+                typer.secho(
+                    "sparkcli: grab requires a TTY (or pass --mailbox <name>).",
+                    fg=typer.colors.RED,
+                    err=True,
+                )
+                raise typer.Exit(2)
+            chosen_name = _pick_mailbox_interactive(
+                settings.mailboxes, allow_all=False
+            )
+
+    target = next((mb for mb in settings.mailboxes if mb.name == chosen_name), None)
+    if target is None:
+        typer.secho(
+            f"sparkcli: mailbox '{chosen_name}' not found in config.",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(2)
+
+    grab_mailbox(settings, target)
 
 
 @app.command("mailboxes")

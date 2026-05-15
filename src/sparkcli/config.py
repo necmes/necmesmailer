@@ -65,12 +65,20 @@ class OutputConfig(BaseModel):
         return Path(str(v)).expanduser()
 
 
+class TriageConfig(BaseModel):
+    """Settings for the interactive triage TUI."""
+
+    # Number of email rows visible in the triage menu (auto-scrolls beyond).
+    viewport_rows: int = 20
+
+
 class SparkCliSettings(BaseSettings):
     """Top-level sparkcli settings loaded from TOML + env vars."""
 
     mailboxes: list[MailboxConfig]  # REQUIRED — no default
     llm: LLMConfig = LLMConfig()
     output: OutputConfig = OutputConfig()
+    triage: TriageConfig = TriageConfig()
     state_db_path: Path = Path("~/.sparkcli/state.db").expanduser()
     himalaya_config_path: Path = Path("~/.config/sparkcli/himalaya.toml").expanduser()
 
