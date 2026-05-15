@@ -97,10 +97,17 @@ def _run_triage_menu(
     title_text: str,
     viewport_rows: int,
     on_act_current: Callable[[int], bool] | None = None,
+    on_read_current: Callable[[int], str | None] | None = None,
+    on_download_current: Callable[[int], tuple[bool, str]] | None = None,
 ) -> TriageResult:
     """Run the prompt_toolkit TUI and return the user's action.
 
-    State:
+    Modes:
+    - "list": item list with multi-select, archive, refresh.
+    - "read": full body of the email under cursor — scrollable, supports
+      `d` (download attachments) and `e` (archive + back to list).
+
+    State (list mode):
     - cursor: current highlighted index
     - offset: top visible item index (scroll position)
     - selected: indices of checked items
@@ -113,6 +120,10 @@ def _run_triage_menu(
     cursor = 0
     offset = 0
     last_msg: str = ""
+    mode: str = "list"  # "list" | "read"
+    read_content: list[str] = []
+    read_offset = 0
+    read_idx = -1
 
     # Helpers ----------------------------------------------------------------
 
@@ -123,13 +134,53 @@ def _run_triage_menu(
         elif cursor >= offset + viewport_rows:
             offset = cursor - viewport_rows + 1
 
+    def _clamp_read_offset() -> None:
+        nonlocal read_offset
+        max_off = max(len(read_content) - viewport_rows, 0)
+        if read_offset < 0:
+            read_offset = 0
+        elif read_offset > max_off:
+            read_offset = max_off
+
+    def _enter_read_mode() -> str | None:
+        nonlocal mode, read_content, read_offset, read_idx
+        if on_read_current is None or not items:
+            return "✗ lecture indisponible"
+        body = on_read_current(cursor)
+        if body is None:
+            return "✗ échec lecture"
+        read_content = body.splitlines() or ["(corps vide)"]
+        read_offset = 0
+        read_idx = cursor
+        mode = "read"
+        return None
+
+    def _exit_read_mode() -> None:
+        nonlocal mode, read_content, read_offset, read_idx
+        mode = "list"
+        read_content = []
+        read_offset = 0
+        read_idx = -1
+
     def render_title() -> FormattedText:
-        return FormattedText([
-            ("class:title", title_text),
-        ])
+        if mode == "read" and 0 <= read_idx < len(items):
+            return FormattedText([
+                ("class:title", f" READ — {items[read_idx]} "),
+            ])
+        return FormattedText([("class:title", title_text)])
 
     def render_list() -> FormattedText:
-        parts: list[tuple[str, str]] = []
+        if mode == "read":
+            parts: list[tuple[str, str]] = []
+            end = min(read_offset + viewport_rows, len(read_content))
+            for i in range(read_offset, end):
+                line = read_content[i][:200]
+                parts.append(("class:item", f"{line}\n"))
+            for _ in range(viewport_rows - (end - read_offset)):
+                parts.append(("class:item", "\n"))
+            return FormattedText(parts)
+
+        parts = []
         end = min(offset + viewport_rows, len(items))
         for i in range(offset, end):
             is_cursor = i == cursor
@@ -146,6 +197,18 @@ def _run_triage_menu(
         return FormattedText(parts)
 
     def render_status() -> FormattedText:
+        msg_suffix = f"  | {last_msg}" if last_msg else ""
+        if mode == "read":
+            total = len(read_content)
+            line_from = read_offset + 1 if total else 0
+            line_to = min(read_offset + viewport_rows, total)
+            scroll_info = f"  [ligne {line_from}-{line_to}/{total}]"
+            keys = (
+                "↑↓/jk scroll · pgup/pgdn · g/G top/end · "
+                "d download · e archive+back · enter/q back"
+            )
+            return FormattedText([("class:status", keys + scroll_info + msg_suffix)])
+
         total_now = len(items)
         scroll_info = (
             f" [{cursor + 1}/{total_now}]" if total_now else " [0/0]"
@@ -153,9 +216,8 @@ def _run_triage_menu(
         sel_info = f"  {len(selected)} sélectionné(s)"
         keys = (
             "↑↓/jk · space · a all · n none · enter batch · "
-            "e current · r refresh · q quit"
+            "e current · r read · F5 refresh · q quit"
         )
-        msg_suffix = f"  | {last_msg}" if last_msg else ""
         return FormattedText([
             ("class:status", keys + scroll_info + sel_info + msg_suffix),
         ])
@@ -167,7 +229,11 @@ def _run_triage_menu(
     @kb.add("down")
     @kb.add("j")
     def _(event):
-        nonlocal cursor
+        nonlocal cursor, read_offset
+        if mode == "read":
+            read_offset += 1
+            _clamp_read_offset()
+            return
         if cursor < len(items) - 1:
             cursor += 1
             _ensure_visible()
@@ -175,39 +241,59 @@ def _run_triage_menu(
     @kb.add("up")
     @kb.add("k")
     def _(event):
-        nonlocal cursor
+        nonlocal cursor, read_offset
+        if mode == "read":
+            read_offset -= 1
+            _clamp_read_offset()
+            return
         if cursor > 0:
             cursor -= 1
             _ensure_visible()
 
     @kb.add("pagedown")
     def _(event):
-        nonlocal cursor
+        nonlocal cursor, read_offset
+        if mode == "read":
+            read_offset += viewport_rows
+            _clamp_read_offset()
+            return
         cursor = min(cursor + viewport_rows, len(items) - 1)
         _ensure_visible()
 
     @kb.add("pageup")
     def _(event):
-        nonlocal cursor
+        nonlocal cursor, read_offset
+        if mode == "read":
+            read_offset -= viewport_rows
+            _clamp_read_offset()
+            return
         cursor = max(cursor - viewport_rows, 0)
         _ensure_visible()
 
     @kb.add("home")
     @kb.add("g")
     def _(event):
-        nonlocal cursor
+        nonlocal cursor, read_offset
+        if mode == "read":
+            read_offset = 0
+            return
         cursor = 0
         _ensure_visible()
 
     @kb.add("end")
     @kb.add("G")
     def _(event):
-        nonlocal cursor
+        nonlocal cursor, read_offset
+        if mode == "read":
+            read_offset = max(len(read_content) - viewport_rows, 0)
+            return
         cursor = max(len(items) - 1, 0)
         _ensure_visible()
 
     @kb.add("space")
     def _(event):
+        if mode == "read":
+            return
         if cursor in selected:
             selected.discard(cursor)
         else:
@@ -215,16 +301,93 @@ def _run_triage_menu(
 
     @kb.add("a")
     def _(event):
+        if mode == "read":
+            return
         selected.update(range(len(items)))
 
     @kb.add("n")
     def _(event):
+        if mode == "read":
+            return
         selected.clear()
+
+    @kb.add("r")
+    def _(event):
+        """List mode: enter read mode on cursor. Read mode: no-op."""
+        nonlocal last_msg
+        if mode == "read":
+            return
+        err = _enter_read_mode()
+        if err:
+            last_msg = err
+        else:
+            last_msg = ""
+        event.app.invalidate()
+
+    @kb.add("f5")
+    @kb.add("c-r")
+    def _(event):
+        if mode == "read":
+            return
+        event.app.exit(result=TriageResult(action="refresh"))
+
+    @kb.add("d")
+    def _(event):
+        """Read mode only: download attachments without archiving."""
+        nonlocal last_msg
+        if mode != "read":
+            return
+        if on_download_current is None:
+            last_msg = "✗ download indisponible"
+            event.app.invalidate()
+            return
+        try:
+            ok, info = on_download_current(read_idx)
+        except Exception as exc:  # noqa: BLE001 — surface as status, don't crash TUI
+            last_msg = f"✗ erreur DL: {exc}"
+            event.app.invalidate()
+            return
+        last_msg = (f"✓ DL: {info}" if ok else f"✗ DL: {info}")
+        event.app.invalidate()
 
     @kb.add("e")
     def _(event):
-        """Execute action on current cursor row, remove from list on success."""
+        """List mode: act on cursor + remove row. Read mode: same act, then back to list."""
         nonlocal cursor, offset, last_msg
+        if mode == "read":
+            if on_act_current is None:
+                last_msg = "✗ aucune action configurée"
+                event.app.invalidate()
+                return
+            idx = read_idx
+            try:
+                ok = on_act_current(idx)
+            except Exception as exc:  # noqa: BLE001
+                last_msg = f"✗ erreur: {exc}"
+                event.app.invalidate()
+                return
+            if not ok:
+                last_msg = f"✗ échec ligne {idx + 1}"
+                event.app.invalidate()
+                return
+            del items[idx]
+            selected.discard(idx)
+            new_selected = {s if s < idx else s - 1 for s in selected}
+            selected.clear()
+            selected.update(new_selected)
+            if cursor >= len(items):
+                cursor = max(len(items) - 1, 0)
+            if offset > 0 and offset + viewport_rows > len(items):
+                offset = max(len(items) - viewport_rows, 0)
+            _exit_read_mode()
+            if not items:
+                last_msg = "✓ liste vide — quit"
+                event.app.exit(result=TriageResult(action="quit"))
+            else:
+                last_msg = f"✓ ligne traitée (reste {len(items)})"
+                event.app.invalidate()
+            return
+
         last_msg = "… exécution en cours"
         event.app.invalidate()
         if on_act_current is None:
@@ -267,16 +430,24 @@ def _run_triage_menu(
 
     @kb.add("enter")
     def _(event):
+        nonlocal last_msg
+        if mode == "read":
+            _exit_read_mode()
+            last_msg = ""
+            event.app.invalidate()
+            return
         event.app.exit(result=TriageResult(action="archive", selected=sorted(selected)))
-
-    @kb.add("r")
-    def _(event):
-        event.app.exit(result=TriageResult(action="refresh"))
 
     @kb.add("q")
     @kb.add("escape")
     @kb.add("c-c")
     def _(event):
+        nonlocal last_msg
+        if mode == "read":
+            _exit_read_mode()
+            last_msg = ""
+            event.app.invalidate()
+            return
         event.app.exit(result=TriageResult(action="quit"))
 
     # Layout -----------------------------------------------------------------
@@ -349,7 +520,36 @@ def triage_mailbox(
             del envelopes[idx]
             return True
 
-        result = _run_triage_menu(items, title, rows, on_act_current=_archive_current)
+        def _read_current(idx: int) -> str | None:
+            return adapter.read_message_body(envelopes[idx])
+
+        triage_dl_root = Path(str(settings.output.root)).expanduser() if settings.output.root else None
+
+        def _download_current(idx: int) -> tuple[bool, str]:
+            if triage_dl_root is None:
+                return False, "output.root non configuré"
+            dest = triage_dl_root / mailbox.name
+            try:
+                dest.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                return False, f"mkdir {dest}: {exc}"
+            env = envelopes[idx]
+            try:
+                downloaded = adapter.download_attachments(env, dest)
+            except MailAdapterError as exc:
+                return False, str(exc)
+            if not downloaded:
+                return True, "aucune PJ"
+            return True, ", ".join(p.name for p in downloaded)
+
+        result = _run_triage_menu(
+            items,
+            title,
+            rows,
+            on_act_current=_archive_current,
+            on_read_current=_read_current,
+            on_download_current=_download_current,
+        )
 
         if result.action == "refresh":
             continue
@@ -480,7 +680,27 @@ def grab_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
             del envelopes[idx]
             return True
 
-        result = _run_triage_menu(items, title, rows, on_act_current=_grab_current)
+        def _read_current(idx: int) -> str | None:
+            return adapter.read_message_body(envelopes[idx])
+
+        def _download_current(idx: int) -> tuple[bool, str]:
+            env = envelopes[idx]
+            try:
+                downloaded = adapter.download_attachments(env, mailbox_dest)
+            except MailAdapterError as exc:
+                return False, str(exc)
+            if not downloaded:
+                return True, "aucune PJ"
+            return True, ", ".join(p.name for p in downloaded)
+
+        result = _run_triage_menu(
+            items,
+            title,
+            rows,
+            on_act_current=_grab_current,
+            on_read_current=_read_current,
+            on_download_current=_download_current,
+        )
 
         if result.action == "refresh":
             continue
