@@ -259,9 +259,18 @@ def run_pipeline(
             continue
 
         mbres.envelopes_found = len(envelopes)
-        for envelope in envelopes:
+        total = len(envelopes)
+        typer.echo(f"  [{mailbox.name}] {total} envelope(s) trouvé(s) dans INBOX")
+
+        # Phase A — download attachments
+        typer.echo(f"◆ Download [{mailbox.name}]")
+        pdfs_to_classify: list[tuple] = []  # (envelope, pdf_path, sha)
+        for idx, envelope in enumerate(envelopes, start=1):
             if state.is_processed(settings.state_db_path, envelope.message_id):
                 mbres.already_processed += 1
+                typer.echo(
+                    f"  [{idx}/{total}] {envelope.subject[:50] or '(no subject)':50}  → skip (already processed)"
+                )
                 continue
             dest = _envelope_dir(run_dir, mailbox.name, envelope.message_id)
             try:
@@ -273,75 +282,106 @@ def run_pipeline(
                 )
                 global_errors.append(err)
                 mbres.errors += 1
+                typer.echo(f"  [{idx}/{total}] {envelope.subject[:50] or '(no subject)':50}  → error")
                 continue
 
             pdfs = [p for p in downloaded if p.suffix.lower() == PDF_EXT and p.is_file()]
+            if not pdfs:
+                typer.echo(
+                    f"  [{idx}/{total}] {envelope.subject[:50] or '(no subject)':50}  → no PDF"
+                )
+                continue
+            typer.echo(
+                f"  [{idx}/{total}] {envelope.subject[:50] or '(no subject)':50}  → {len(pdfs)} PDF(s)"
+            )
             for pdf_path in pdfs:
                 sha = compute_sha256(pdf_path)
-                if state.is_duplicate_pdf(settings.state_db_path, sha):
-                    mbres.duplicate_pdfs_skipped += 1
-                    continue
+                pdfs_to_classify.append((envelope, pdf_path, sha))
 
-                # Defense-in-depth image-only gate (PDF-02 + Success Criterion #3).
-                try:
-                    image_only = is_image_only(pdf_path)
-                except PdfReadError:
-                    # Corrupt or unreadable PDF — treat as unanalyzable, non-fatal.
-                    image_only = True
-                if image_only:
-                    mbres.unanalyzable += 1
-                    mbres.new_pdfs_downloaded += 1  # still counts as downloaded
-                    if not dry_run:
-                        state.mark_unanalyzable(
-                            settings.state_db_path,
-                            envelope.message_id,
-                            mailbox.name,
-                            sha,
-                        )
-                    continue
-
-                # LLM classification — Phase 3 injection point.
-                metadata = resolved_classifier.analyze_invoice(pdf_path)
-                if metadata is None:
-                    # Backend returned None (validation failure / transport error logged).
-                    # Treat as unanalyzable so the email is not retried on next run.
-                    mbres.unanalyzable += 1
-                    mbres.new_pdfs_downloaded += 1
-                    if not dry_run:
-                        state.mark_unanalyzable(
-                            settings.state_db_path,
-                            envelope.message_id,
-                            mailbox.name,
-                            sha,
-                        )
-                    continue
-
-                # Successfully classified.
-                mbres.new_pdfs_downloaded += 1
-                mbres.new_pdfs_classified += 1
-                mbres.classified.append(
-                    ClassifiedPdf(
-                        mailbox_name=mailbox.name,
-                        message_id=envelope.message_id,
-                        pdf_path=pdf_path,
-                        metadata=metadata,
-                        envelope=envelope,  # Phase 4: store envelope for archive flow
-                    )
-                )
+        # Phase B — LLM classification (with dedup check at this point so state.db
+        # mutations from earlier iterations are visible)
+        seen_shas: set[str] = set()
+        total_pdfs = len(pdfs_to_classify)
+        if total_pdfs:
+            typer.echo(f"◆ Classify [{mailbox.name}] — {total_pdfs} PDF(s) à analyser")
+        for cidx, (envelope, pdf_path, sha) in enumerate(pdfs_to_classify, start=1):
+            remaining = total_pdfs - cidx
+            label = f"[{cidx}/{total_pdfs}] {pdf_path.name[:50]}"
+            # Dedup: skip if state.db has already seen this SHA, OR if seen this run
+            if sha in seen_shas or state.is_duplicate_pdf(settings.state_db_path, sha):
+                mbres.duplicate_pdfs_skipped += 1
+                typer.echo(f"  {label}  → skip (duplicate PDF)")
+                continue
+            seen_shas.add(sha)
+            typer.echo(f"  {label}  → LLM…  ({remaining} restant)")
+            # Defense-in-depth image-only gate (PDF-02 + Success Criterion #3).
+            try:
+                image_only = is_image_only(pdf_path)
+            except PdfReadError:
+                # Corrupt or unreadable PDF — treat as unanalyzable, non-fatal.
+                image_only = True
+            if image_only:
+                mbres.unanalyzable += 1
+                mbres.new_pdfs_downloaded += 1  # still counts as downloaded
                 if not dry_run:
-                    state.mark_classified(
+                    state.mark_unanalyzable(
                         settings.state_db_path,
                         envelope.message_id,
                         mailbox.name,
                         sha,
-                        metadata,
-                        himalaya_id=envelope.himalaya_id,  # Phase 4: store himalaya_id
                     )
+                typer.echo(f"     → unanalyzable (image-only)")
+                continue
+
+            # LLM classification — Phase 3 injection point.
+            metadata = resolved_classifier.analyze_invoice(pdf_path)
+            if metadata is None:
+                # Backend returned None (validation failure / transport error logged).
+                # Treat as unanalyzable so the email is not retried on next run.
+                mbres.unanalyzable += 1
+                mbres.new_pdfs_downloaded += 1
+                if not dry_run:
+                    state.mark_unanalyzable(
+                        settings.state_db_path,
+                        envelope.message_id,
+                        mailbox.name,
+                        sha,
+                    )
+                typer.echo("     → LLM returned no metadata")
+                continue
+
+            # Successfully classified.
+            mbres.new_pdfs_downloaded += 1
+            mbres.new_pdfs_classified += 1
+            mbres.classified.append(
+                ClassifiedPdf(
+                    mailbox_name=mailbox.name,
+                    message_id=envelope.message_id,
+                    pdf_path=pdf_path,
+                    metadata=metadata,
+                    envelope=envelope,  # Phase 4: store envelope for archive flow
+                )
+            )
+            if not dry_run:
+                state.mark_classified(
+                    settings.state_db_path,
+                    envelope.message_id,
+                    mailbox.name,
+                    sha,
+                    metadata,
+                    himalaya_id=envelope.himalaya_id,  # Phase 4: store himalaya_id
+                )
+            doc = metadata.document_type
+            company = metadata.company_normalized or metadata.company_raw or "?"
+            typer.echo(
+                f"     → {doc:10}  {company[:30]}  ({metadata.confidence:.2f})"
+            )
 
         per_mailbox.append(mbres)
 
     # ◆ Classify summary
-    typer.echo("◆ Classify")
+    typer.echo("")
+    typer.echo("◆ Classify summary")
     for m in per_mailbox:
         typer.echo(
             f"  [{m.name}] classified={m.new_pdfs_classified}  "
