@@ -190,16 +190,26 @@ def _run_triage_menu(
     def _(event):
         """Execute action on current cursor row, remove from list on success."""
         nonlocal cursor, offset, last_msg
-        if on_act_current is None or not items:
+        last_msg = "… exécution en cours"
+        event.app.invalidate()
+        if on_act_current is None:
+            last_msg = "✗ aucune action configurée"
+            event.app.invalidate()
+            return
+        if not items:
+            last_msg = "✗ liste vide"
+            event.app.invalidate()
             return
         idx = cursor
         try:
             ok = on_act_current(idx)
         except Exception as exc:  # noqa: BLE001 — surface as status, don't crash TUI
             last_msg = f"✗ erreur: {exc}"
+            event.app.invalidate()
             return
         if not ok:
             last_msg = f"✗ échec ligne {idx + 1}"
+            event.app.invalidate()
             return
         # Remove from items + reindex selected set
         del items[idx]
@@ -218,6 +228,7 @@ def _run_triage_menu(
             event.app.exit(result=TriageResult(action="quit"))
         else:
             last_msg = f"✓ ligne traitée (reste {len(items)})"
+            event.app.invalidate()
 
     @kb.add("enter")
     def _(event):
