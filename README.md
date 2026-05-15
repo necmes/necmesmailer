@@ -1,496 +1,310 @@
-# sparkcli
+# sparkCli
 
-> Auto-sort email invoices from Gmail into organised PDF files — Himalaya + LLM, human-in-the-loop.
+Outil Python local macOS qui automatise le traitement des factures reçues sur Gmail :
 
-## Table of Contents
-
-- [What is sparkcli](#1-what-is-sparkcli)
-- [Requirements](#2-requirements)
-- [Quick install](#3-quick-install)
-- [Detailed setup](#4-detailed-setup)
-- [Usage](#5-usage)
-- [Switching backend: Ollama to Claude](#6-switching-backend-ollama-to-claude)
-- [Config reference](#7-config-reference)
-- [Spark "done" semantics](#8-spark-done-semantics)
-- [Troubleshooting](#9-troubleshooting)
-- [Roadmap v2](#10-roadmap-v2)
-- [Credits](#11-credits)
+1. Liste les emails INBOX (non-archivés) via Himalaya
+2. Télécharge les pièces jointes PDF
+3. Analyse chaque PDF via Ollama (local, gratuit) ou Claude API pour confirmer si c'est une facture et extraire société + date
+4. Affiche une table proposée, te demande validation par IDs (`OK` / `KO 3 4 7`)
+5. Archive sur disque les acceptés au format `YYYY-MM-DD SOCIETE.pdf` dans `~/Downloads/<MailboxName>/YYYY/`
+6. Archive les emails côté Gmail (= "done" dans Spark Mail au prochain sync)
 
 ---
 
-## 1. What is sparkcli
+## Pré-requis
 
-sparkcli is a macOS CLI tool that automatically sorts email invoices from two Gmail accounts.
-It fetches emails with PDF attachments via [Himalaya](https://pimalaya.org/himalaya/) (open-source Rust email CLI),
-sends each PDF to a local LLM (Ollama) or the Claude API for classification and metadata extraction,
-then renames and files the invoices as `YYYY-MM-DD COMPANY.pdf` under `~/Downloads/<MailboxName>/YYYY/`.
-
-After you confirm which detections look correct (human-in-the-loop validation), sparkcli archives
-the validated emails in Gmail — which Spark Mail interprets as "done" at the next sync.
-No Spark Pro plan, no Spark CLI, no OAuth: just IMAP via Himalaya and a Gmail App Password.
-
----
-
-## 2. Requirements
-
-- macOS (tested on macOS Sequoia+)
+- macOS (Apple Silicon recommandé pour Ollama GPU Metal)
 - Python 3.12+
-- [uv](https://docs.astral.sh/uv/) — fast Python package manager
-- [Himalaya](https://pimalaya.org/himalaya/) email CLI (`brew install himalaya`)
-- [Ollama](https://ollama.ai) — optional, only if using the local LLM backend
-- Two personal Gmail accounts (`@gmail.com`) with 2FA enabled (required to generate App Passwords)
-
-> **Note:** Google Workspace accounts are **not** supported in v1. App Passwords are deprecated
-> for Workspace accounts (since September 2024), but they still work for personal `@gmail.com` accounts.
+- 2FA activée sur le ou les comptes Gmail
 
 ---
 
-## 3. Quick install
+## Installation
+
+### 1. Installer Homebrew (si pas déjà fait)
 
 ```bash
-brew install himalaya
-git clone https://github.com/necmes/sparkCli.git && cd sparkCli
-uv tool install .
-sparkcli init           # create config dir + starter config
-sparkcli add            # register first mailbox (interactive)
-sparkcli doctor         # verify prerequisites
-sparkcli run --dryrun  # preview classification
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 ```
 
-If `sparkcli doctor` shows all checks passing, you are ready. Run `sparkcli run --dryrun` to verify
-classification before writing anything permanent.
+### 2. Installer Himalaya + Ollama + uv
+
+```bash
+brew install himalaya ollama
+curl -LsSf https://astral.sh/uv/install.sh | sh   # uv (gestionnaire Python)
+```
+
+### 3. Démarrer Ollama en service
+
+```bash
+brew services start ollama
+```
+
+Vérif : `ollama --version` doit répondre sans warning "could not connect".
+
+### 4. Pull les modèles Ollama
+
+```bash
+ollama pull qwen2.5vl:7b    # modèle vision (~6 Go) — pour PDFs scannés et qualité max
+ollama pull qwen2.5:7b      # modèle texte (~5 Go) — fast path optionnel pour PDFs avec texte
+```
+
+⚠️ Il faut au moins le modèle vision. Le modèle texte est optionnel.
+
+### 5. Installer sparkcli depuis le repo
+
+```bash
+cd /chemin/vers/sparkCli
+uv tool install .
+```
+
+Si `~/.local/bin` n'est pas dans ton `$PATH`, lance `uv tool update-shell` puis ouvre un nouveau terminal.
+
+Vérif : `sparkcli --version` doit afficher `sparkcli 0.1.0`.
 
 ---
 
-## 4. Detailed setup
+## Générer un Gmail App Password
 
-### 4.1 Install Himalaya
+Un **App Password** est un mot de passe spécifique à une app (16 caractères), distinct de ton mot de passe Google normal. C'est ce que sparkcli (via Himalaya) utilise pour se connecter à Gmail en IMAP. Aucun OAuth nécessaire.
 
-```bash
-brew install himalaya
-himalaya --version   # should print: himalaya x.y.z
-```
+### Pré-requis Google
 
-Himalaya is the open-source Rust email CLI that sparkcli uses to list inbox emails, download PDF
-attachments, and archive validated emails via IMAP. sparkcli manages its own Himalaya config file
-and invokes Himalaya as a sub-process — no conflict with any Himalaya configuration you may already have.
+- 2FA (validation en 2 étapes) **doit être activée** sur le compte Gmail. Sans 2FA, Google refuse la génération d'App Password.
 
-### 4.2 Generate a Gmail App Password
+### Procédure
 
-For each Gmail account you want sparkcli to access:
+1. Ouvre [https://myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords) dans ton navigateur (sois connecté au compte Gmail à utiliser).
 
-1. Ensure 2FA (2-Step Verification) is enabled on the Google account.
-2. Visit: <https://myaccount.google.com/apppasswords>
-3. Click "Create a new app-specific password", name it `sparkcli` (or anything).
-4. Copy the 16-character password shown (it is shown **once only**, no spaces).
-5. Store it using one of the two options described in Section 4.6 below.
-6. Repeat for each Gmail account.
+2. Si Google demande "Connectez-vous" → tape ton mot de passe normal + valide la 2FA.
 
-> App Passwords work for personal `@gmail.com` accounts. They are deprecated only for Google
-> Workspace accounts — personal Gmail is not affected.
+3. Sur la page **Mots de passe d'application** :
+   - Champ "Nom de l'application" : tape `sparkcli` (ou ce que tu veux, juste un libellé).
+   - Clique **Créer**.
 
-### 4.3 Install Ollama and pull the vision model (skip if using Claude backend)
+4. Google affiche une chaîne **16 caractères** sur fond jaune, format `abcd efgh ijkl mnop` (4 blocs de 4 séparés par espaces).
+   - **Copie-la immédiatement** — Google ne te la montrera plus jamais.
+   - Les espaces sont juste cosmétiques — tu peux les inclure ou pas quand tu la rentres dans sparkcli (sparkcli strip les espaces).
 
-```bash
-brew install ollama         # or download the app from https://ollama.ai
-ollama serve &              # start Ollama daemon in background
-ollama pull qwen2.5vl:7b   # download the vision model (~5 GB)
-```
+5. Clique **OK** — Google enregistre l'App Password côté serveur.
 
-Ensure `ollama serve` is running whenever you call `sparkcli run`. If you prefer to use the
-Claude API instead, skip this step and see Section 6.
+### Révocation (si fuite)
 
-### 4.4 Install sparkcli
+Retourne sur [https://myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords), retrouve "sparkcli", clique l'icône poubelle. Ton mot de passe Google principal reste inchangé, seul l'accès sparkcli est coupé. Tu peux en regénérer une nouvelle à tout moment.
 
-```bash
-git clone https://github.com/necmes/sparkCli.git
-cd sparkCli
-uv tool install .
-sparkcli --version   # should print: sparkcli 0.1.0
-```
+### Sécurité — bon à savoir
 
-### 4.5 Set up config and register mailboxes
+- Chaque App Password donne accès TOTAL à l'inbox Gmail (read + write + delete + move). Traite-la comme un secret de niveau "session login".
+- sparkcli la stocke dans le **macOS Keychain** (encrypté, protégé par ton login Mac) — jamais en clair sur disque, jamais loggée.
 
-sparkcli includes setup helpers so you don't need to edit TOML or run Keychain commands by hand.
+---
 
-**Step 1 — Create the config directory and starter config:**
+## Setup sparkcli
+
+### 1. `sparkcli init` (1 fois)
 
 ```bash
 sparkcli init
 ```
 
-This creates `~/.config/sparkcli/config.toml` with default LLM and output settings, and
-`~/.sparkcli/` for the state database. Run it once. If the file already exists, use `--force`
-to overwrite (warning: this loses existing mailbox entries).
+Crée :
+- `~/.config/sparkcli/config.toml` — config de base (modèles Ollama, paths, etc.)
+- `~/.sparkcli/state.db` — DB SQLite locale (idempotence, suivi emails traités)
 
-**Step 2 — Register each Gmail mailbox:**
+### 2. `sparkcli add` (1 fois par compte Gmail)
 
 ```bash
 sparkcli add
 ```
 
-This prompts you interactively for:
-- **Mailbox name** — short logical name, e.g. `boite1` (lowercase, no spaces)
-- **Gmail address** — your `@gmail.com` address
-- **App Password** — your 16-character Gmail App Password (hidden input, spaces stripped)
-- **Storage** — `keyring` (macOS Keychain, recommended) or `env` (`.env` file)
-- **French locale** — `Y` if your Gmail interface is in French (sets archive folder to
-  `[Gmail]/Tous les messages` instead of `[Gmail]/All Mail`)
+Te prompt interactivement :
 
-After confirming, sparkcli stores the password securely, appends the mailbox to `config.toml`,
-and regenerates `~/.config/sparkcli/himalaya.toml` automatically.
+| Question | Réponse |
+|----------|---------|
+| **Mailbox name** | Court, lowercase (ex `perso`, `pro`, `factures`). Regex `[a-z0-9_-]+` |
+| **Email** | `xxx@gmail.com` |
+| **App Password** | Les 16 caractères générés à l'étape précédente (input caché) |
+| **Password source** | `keyring` (recommandé — macOS Keychain) ou `env` (`.env` file) |
+| **French locale?** | `y` si ta Gmail UI est en français (archive vers `[Gmail]/Tous les messages`) ; `N` si EN |
 
-**Repeat `sparkcli add` for each Gmail account:**
+Effets :
+- Stocke le password dans macOS Keychain via `security add-generic-password`
+- Ajoute un `[[mailboxes]]` block dans `config.toml`
+- Régénère `himalaya.toml` automatiquement
 
-```bash
-sparkcli add   # second mailbox
-```
+Répète `sparkcli add` pour chaque compte Gmail à surveiller.
 
-**Full new-user flow:**
-
-```bash
-sparkcli init                    # creates config dir + starter config + state dir
-sparkcli add                     # interactive: name, email, app password (hidden), keychain, French Y/N
-sparkcli add                     # repeat for second mailbox
-sparkcli doctor                  # verify all prerequisites
-sparkcli run --dryrun           # preview classification without writing anything
-sparkcli run                     # live pipeline with OK/KO validation prompt
-```
-
-> **Advanced / manual setup:** If you prefer to configure sparkcli by hand, copy
-> `config.toml.example` to `~/.config/sparkcli/config.toml`, edit it directly, run
-> `security add-generic-password` for each mailbox, then run
-> `sparkcli init-himalaya --config ~/.config/sparkcli/config.toml` to generate the Himalaya config.
-> See Section 7 (Config reference) for all available fields.
-
-### 4.6 Run the pre-flight check
+### 3. `sparkcli doctor` (à chaque doute)
 
 ```bash
-sparkcli doctor --config ~/.config/sparkcli/config.toml
+sparkcli doctor
 ```
 
-All checks should show PASS:
+Vérifie les pré-requis :
+1. Himalaya installé + version
+2. `himalaya.toml` valide
+3. Ollama démarré
+4. Modèles Ollama pullés (text + vision)
+5. IMAP reachable sur chaque compte configuré
 
-| Check | What it verifies |
-|-------|-----------------|
-| Himalaya binary found | `himalaya` is on PATH and the version is compatible |
-| Himalaya config found | The generated `himalaya.toml` exists |
-| Ollama running | HTTP reachable at `http://localhost:11434` — skipped if `backend = "claude"` |
-| Ollama model pulled | The configured model (`qwen2.5vl:7b`) is available — skipped if `backend = "claude"` |
-| IMAP reachable (each mailbox) | TCP+TLS connection to `imap.gmail.com:993` succeeds |
-
-If any check fails, see Section 9 (Troubleshooting).
+Sortie attendue : `N pass, 0 fail, 0 skip`.
 
 ---
 
-## 5. Usage
+## Usage
 
-### Pre-flight check
-
-```bash
-sparkcli doctor --config ~/.config/sparkcli/config.toml
-```
-
-### Dry run — fetch + classify, no files written, no emails archived
+### `sparkcli run --dryrun` — Preview safe
 
 ```bash
-sparkcli run --dryrun --config ~/.config/sparkcli/config.toml
+sparkcli run --dryrun
 ```
 
-Displays a classification table (ID, mailbox, is_invoice, doc_type, company, invoice date,
-ambiguity flag, confidence score). No files are written to disk; no emails are archived.
+Fait :
+- ✓ Liste emails INBOX Gmail
+- ✓ Télécharge PJ PDF dans `/tmp/sparkcli/<run_id>/`
+- ✓ Classifie via LLM
+- ✓ Affiche table proposée
 
-### Full pipeline
+**NE FAIT PAS** :
+- ✗ Pas d'écriture fichier final dans `~/Downloads/`
+- ✗ Pas d'archive Gmail
+- ✗ Pas de prompt validation
+- ✗ Pas de mutation state.db
+
+Utilise ce mode pour vérifier que tout marche AVANT le live run.
+
+### `sparkcli run` — Live
 
 ```bash
-sparkcli run --config ~/.config/sparkcli/config.toml
+sparkcli run
 ```
 
-Fetches inbox emails with PDF attachments, classifies each PDF with the configured LLM backend,
-displays the validation table, then waits for your input before doing anything permanent.
+Pipeline complète :
+1. Fetch INBOX × N comptes
+2. Download PJ PDF
+3. Classify LLM
+4. **Prompt validation** : table affichée, tu réponds :
+   - `OK` → accepter tout
+   - `KO 3 4 7` → rejeter les IDs 3, 4, 7 ; accepter le reste
+   - `KO all` → tout rejeter
+   - `cancel` ou `Ctrl-C` → abort, rien n'est fait
+5. Pour les acceptés : écrit le fichier dans `~/Downloads/<MailboxName>/YYYY/YYYY-MM-DD SOCIETE.pdf`, archive l'email Gmail
+6. Pour les rejetés : rien
 
-### Single mailbox only
+Si une opération échoue après écriture fichier mais avant archive Gmail, le fichier reste sur disque et le run suivant retentera l'archive Gmail seul (résilience).
+
+### `sparkcli run --mailbox <nom>` — Une seule boîte
 
 ```bash
-sparkcli run --mailbox boite1 --config ~/.config/sparkcli/config.toml
+sparkcli run --mailbox perso
 ```
 
-### Validation prompts
+Limite l'exécution à un compte spécifique (utile pour debug).
 
-After the classification table is displayed, enter one of (syntax: `OK / KO 3 4 7 / KO all / cancel`):
+### Toutes les commandes
 
-| Input | Meaning |
-|-------|---------|
-| `OK` | Accept all detected invoices — file to disk and archive in Gmail |
-| `KO 3 4 7` | Reject invoices with IDs 3, 4, and 7 — accept all others |
-| `KO all` | Reject all — nothing written, nothing archived |
-| `cancel` | Abort entirely — no files written, no emails archived (exit code 3) |
-
-Only accepted invoices are filed to `~/Downloads/<mailbox>/<year>/YYYY-MM-DD COMPANY.pdf`
-and archived in Gmail (move to `[Gmail]/All Mail`).
-
-### Exit codes
-
-| Code | Meaning |
-|------|---------|
-| 0 | Success |
-| 1 | Check failure or pipeline error |
-| 2 | Config error or unknown mailbox |
-| 3 | Cancelled by user (`cancel` at the validation prompt) |
-
-### CLI help
-
-```
- Usage: sparkcli [OPTIONS] COMMAND [ARGS]...
-
- Auto-classement factures email via Himalaya + LLM.
-
-╭─ Options ────────────────────────────────────────────────────────────────────╮
-│ --version                     Show version and exit.                         │
-│ --install-completion          Install completion for the current shell.      │
-│ --show-completion             Show completion for the current shell, to copy │
-│                               it or customize the installation.              │
-│ --help                        Show this message and exit.                    │
-╰──────────────────────────────────────────────────────────────────────────────╯
-╭─ Commands ───────────────────────────────────────────────────────────────────╮
-│ doctor         Verify prerequisites: Himalaya, Ollama, IMAP reachability for │
-│                each configured mailbox.                                      │
-│ init-himalaya  Generate ~/.config/sparkcli/himalaya.toml from config.toml.   │
-│ run            Fetch INBOX emails with PDF attachments, download to          │
-│                /tmp/sparkcli, dedup, optionally record state.                │
-╰──────────────────────────────────────────────────────────────────────────────╯
+```bash
+sparkcli init                  # Crée config + state dir (1 fois)
+sparkcli add                   # Enregistre un compte Gmail (interactif)
+sparkcli doctor                # Vérifie pré-requis
+sparkcli init-himalaya         # Régénère himalaya.toml depuis config.toml (auto à chaque `add`)
+sparkcli run                   # Pipeline complète live
+sparkcli run --dryrun          # Preview sans écriture ni archive
+sparkcli run --mailbox <nom>   # Limite à un compte
+sparkcli --help                # Aide générale
+sparkcli <cmd> --help          # Aide d'une sous-commande
 ```
 
 ---
 
-## 6. Switching backend: Ollama to Claude
+## Backend LLM : Ollama vs Claude
 
-No code change is needed. Edit `~/.config/sparkcli/config.toml`:
+### Ollama local (défaut)
+
+Gratuit, tout en local, GPU Metal sur Apple Silicon. Lent (~15-30s par PDF). Modèles configurables dans `~/.config/sparkcli/config.toml` :
 
 ```toml
 [llm]
-backend = "claude"          # was "ollama"
-claude_model = "claude-haiku-4-5"   # optional — this is the default
-```
-
-Then provide your Anthropic API key. Two options:
-
-**Option A — `.env` file:**
-
-```bash
-echo "ANTHROPIC_API_KEY=sk-ant-..." >> .env
-```
-
-**Option B — macOS Keychain (recommended):**
-
-```bash
-security add-generic-password -s sparkcli-claude -a api-key -w "sk-ant-..."
-```
-
-Add to your shell profile (`~/.zshrc` or `~/.bash_profile`):
-
-```bash
-export ANTHROPIC_API_KEY=$(security find-generic-password -s sparkcli-claude -a api-key -w)
-```
-
-Get your API key at: <https://console.anthropic.com/settings/keys>
-
-After switching, re-run doctor to confirm the new backend is healthy:
-
-```bash
-sparkcli doctor --config ~/.config/sparkcli/config.toml
-```
-
-To switch back to Ollama: set `backend = "ollama"` and ensure `ollama serve` is running.
-
----
-
-## 7. Config reference
-
-The default config path is `~/.config/sparkcli/config.toml`. This file is **not** git-tracked —
-it lives outside the repo and contains your personal Gmail addresses (though never your passwords).
-
-Below is the fully commented example showing every available field:
-
-```toml
-# config.toml.example — copy to ~/.config/sparkcli/config.toml and edit.
-# NEVER store App Passwords or API keys here. Use macOS Keychain (preferred) or .env.
-
-# ---- Mailboxes ----
-# One [[mailboxes]] block per Gmail account.
-# password_source = "keyring" → fetched via `keyring.get_password("sparkcli", "mailbox:<name>:app-password")`
-# password_source = "env"     → fetched from env var SPARKCLI_<NAME>_APP_PASSWORD (uppercased)
-
-[[mailboxes]]
-name = "boite1"
-email = "alice@gmail.com"
-auth_type = "app-password"
-password_source = "keyring"
-imap_host = "imap.gmail.com"
-imap_port = 993
-# Archive folder: "[Gmail]/Tous les messages" for French Gmail accounts.
-gmail_archive_folder = "[Gmail]/All Mail"
-
-[[mailboxes]]
-name = "boite2"
-email = "bob@gmail.com"
-auth_type = "app-password"
-password_source = "env"
-imap_host = "imap.gmail.com"
-imap_port = 993
-# Archive folder: "[Gmail]/Tous les messages" for French Gmail accounts.
-gmail_archive_folder = "[Gmail]/All Mail"
-
-# ---- LLM backend ----
-[llm]
-backend = "ollama"                       # "ollama" or "claude"
-ollama_model = "qwen2.5vl:7b"
+backend = "ollama"
+ollama_text_model = "qwen2.5vl:7b"     # PDFs avec couche texte
+ollama_vision_model = "qwen2.5vl:7b"   # PDFs scannés/image-only
 ollama_host = "http://localhost:11434"
-claude_model = "claude-haiku-4-5"
-# claude_api_key is read from env ANTHROPIC_API_KEY, never put it here.
-
-# ---- Output layout ----
-[output]
-root = "~/Downloads"
-subdir_template = "{mailbox_name}/{year}"
-
-# ---- Paths ----
-state_db_path = "~/.sparkcli/state.db"
-himalaya_config_path = "~/.config/sparkcli/himalaya.toml"
 ```
 
-**Field reference:**
+Si `text_model == vision_model`, le backend envoie toujours text+image (qualité max). Si différent (ex text = `qwen2.5:7b`), utilise text-only pour PDFs textuels (rapide ~3-5s) et bascule sur vision pour image-only.
 
-| Field | Section | Default | Description |
-|-------|---------|---------|-------------|
-| `name` | `[[mailboxes]]` | required | Identifier used in output paths and env var names |
-| `email` | `[[mailboxes]]` | required | Gmail address for this account |
-| `auth_type` | `[[mailboxes]]` | `"app-password"` | Auth method — only `"app-password"` supported in v1 |
-| `password_source` | `[[mailboxes]]` | `"env"` | Where to fetch the App Password: `"env"` or `"keyring"` |
-| `imap_host` | `[[mailboxes]]` | `"imap.gmail.com"` | IMAP server hostname |
-| `imap_port` | `[[mailboxes]]` | `993` | IMAP port (TLS) |
-| `gmail_archive_folder` | `[[mailboxes]]` | `"[Gmail]/All Mail"` | IMAP folder for archiving — locale-dependent |
-| `backend` | `[llm]` | `"ollama"` | LLM backend: `"ollama"` or `"claude"` |
-| `ollama_model` | `[llm]` | `"qwen2.5vl:7b"` | Model name to use when `backend = "ollama"` |
-| `ollama_host` | `[llm]` | `"http://localhost:11434"` | Ollama daemon URL |
-| `claude_model` | `[llm]` | `"claude-haiku-4-5"` | Claude model to use when `backend = "claude"` |
-| `root` | `[output]` | `"~/Downloads"` | Root directory for invoice output |
-| `subdir_template` | `[output]` | `"{mailbox_name}/{year}"` | Subdirectory pattern under `root` |
-| `state_db_path` | top-level | `"~/.sparkcli/state.db"` | SQLite DB for dedup state |
-| `himalaya_config_path` | top-level | `"~/.config/sparkcli/himalaya.toml"` | Path for the generated Himalaya config |
+### Claude API (qualité top, ~1-2s/PDF)
+
+1. Crée une clé API sur [console.anthropic.com](https://console.anthropic.com).
+2. Stocke-la :
+   ```bash
+   echo 'ANTHROPIC_API_KEY=sk-ant-...' >> ~/.config/sparkcli/.env
+   chmod 600 ~/.config/sparkcli/.env
+   ```
+3. Édite `~/.config/sparkcli/config.toml` :
+   ```toml
+   [llm]
+   backend = "claude"
+   claude_model = "claude-haiku-4-5"
+   ```
+4. `sparkcli doctor` pour vérifier.
+
+Coût : ~$0.0008 par PDF avec claude-haiku-4-5. Négligeable pour quelques factures par semaine.
 
 ---
 
-## 8. Spark "done" semantics
+## Sécurité & vie privée
 
-When sparkcli archives a validated email, it calls Himalaya to move that message to the Gmail archive
-folder (`[Gmail]/All Mail`). This is the standard Gmail archive IMAP operation — the same move that
-Spark Mail for macOS performs internally when you mark an email as "done".
-
-At the next sync, Spark interprets this IMAP state and shows the email as done in your inbox.
-No Spark CLI, no Spark Pro plan, and no Spark-specific API are required — sparkcli works entirely
-through standard IMAP.
-
-**French Gmail locale note:** The archive folder name is locale-dependent in Gmail.
-If your Gmail interface is in French, set:
-
-```toml
-gmail_archive_folder = "[Gmail]/Tous les messages"
-```
-
-in each `[[mailboxes]]` block. The default `"[Gmail]/All Mail"` applies to English-locale Gmail accounts.
+- App Passwords Gmail stockés dans macOS Keychain (encrypté) — jamais en clair.
+- Clé Anthropic stockée dans `.env` (`chmod 600`) — git-ignoré.
+- Aucune fuite mot de passe en logs ou en argv (`subprocess` list-argv only, jamais `shell=True`).
+- Mode `--dryrun` ne touche rien côté Gmail ni filesystem ni state DB.
+- Validation user obligatoire avant tout archive Gmail (filet humain).
 
 ---
 
-## 9. Troubleshooting
+## "Done" dans Spark Mail
 
-### `sparkcli: config error: config file not found`
-
-Create the config file:
-
-```bash
-mkdir -p ~/.config/sparkcli
-cp config.toml.example ~/.config/sparkcli/config.toml
-```
-
-Then edit it with your Gmail addresses.
-
-### `FAIL Himalaya binary not found` (doctor)
-
-Install Himalaya:
-
-```bash
-brew install himalaya
-```
-
-### `FAIL Himalaya config not found` (doctor)
-
-Generate the Himalaya config from your `config.toml`:
-
-```bash
-sparkcli init-himalaya --config ~/.config/sparkcli/config.toml
-```
-
-### `FAIL Ollama is not running` (doctor)
-
-Start the Ollama daemon:
-
-```bash
-ollama serve
-```
-
-Or open the Ollama desktop app if you installed it from <https://ollama.ai>.
-
-### `FAIL Ollama model not found: qwen2.5vl:7b` (doctor)
-
-Pull the vision model (requires ~5 GB disk space and download time):
-
-```bash
-ollama pull qwen2.5vl:7b
-```
-
-### `FAIL IMAP unreachable: imap.gmail.com:993` (doctor)
-
-- Check your internet connection.
-- Verify `imap_host` and `imap_port` in `config.toml` are `"imap.gmail.com"` and `993`.
-- Ensure 2FA is enabled on the Gmail account (required to generate App Passwords).
-
-### `IMAP authentication failed` / App Password rejected
-
-- Regenerate the App Password at <https://myaccount.google.com/apppasswords>
-  (existing passwords cannot be retrieved again — you must generate a new one).
-- Make sure you copied the password **without spaces**. Google displays it as `xxxx xxxx xxxx xxxx` —
-  copy all 16 characters with no spaces.
-- Confirm `password_source` in `config.toml` matches where you stored the password (`"env"` or `"keyring"`).
-- If using `password_source = "env"`, verify the env var name is `SPARKCLI_<NAME>_APP_PASSWORD`
-  where `<NAME>` is your mailbox `name` uppercased (e.g., `SPARKCLI_BOITE1_APP_PASSWORD`).
-
-### `OAuth required` / Account requires OAuth
-
-This means the account is a Google Workspace account, not a personal `@gmail.com`.
-OAuth support is deferred to v2. Only personal Gmail accounts work with App Passwords in v1.
-
-### Himalaya JSON parse errors or unexpected output
-
-Ensure you installed Himalaya via `brew install himalaya` (version 1.0 or later).
-Older versions have a different JSON output format. Check with `himalaya --version`.
+sparkcli archive l'email côté Gmail (move vers `[Gmail]/All Mail` ou `[Gmail]/Tous les messages` selon ta locale). Spark Mail détecte ça au prochain sync IMAP et affiche l'email comme **"done"** (= disparaît de l'inbox Spark, va dans "Done" / Archive). Pas de dépendance Spark CLI nécessaire — c'est l'opération IMAP standard qui produit cet effet visuel.
 
 ---
 
-## 10. Roadmap v2
+## Troubleshooting
 
-- Scheduled runs via cron or launchd (macOS daemon)
-- OCR fallback for image-only PDFs (scanned invoices without a text layer)
-- Support for `.docx` and image attachments (JPG/PNG invoices)
-- OAuth2 for Google Workspace accounts
-- Web UI for invoice validation (instead of terminal prompt)
+| Symptôme | Solution |
+|----------|----------|
+| `command not found: sparkcli` | `uv tool update-shell` puis ouvre nouveau terminal, OU utilise le path complet `~/.local/bin/sparkcli` |
+| `Ollama not running` | `brew services start ollama` |
+| `Model qwen2.5vl:7b not found` | `ollama pull qwen2.5vl:7b` |
+| Doctor "IMAP TCP+TLS fail" | Vérifie connexion internet + `imap.gmail.com:993` joignable (`nc -z imap.gmail.com 993`) |
+| Run live échoue mid-flow, fichier écrit mais pas archivé Gmail | Normal — le fichier reste, le run suivant retente l'archive Gmail seul (status `archived_pending` dans state.db) |
+| App Password rejetée à la connexion IMAP | Vérifie 2FA Google activée + App Password générée DEPUIS le compte Gmail à utiliser (pas un autre) |
+| `sparkcli add` → duplicate name | Le nom est déjà pris dans config.toml. Choisis-en un autre. |
+| Run très lent (3-5 min ou plus) | Bottleneck Ollama local. Switch sur Claude API pour ~1-2s/PDF (voir section Backend) |
 
 ---
 
-## 11. Credits
+## Stack technique
 
-- [Himalaya](https://pimalaya.org/himalaya/) — open-source email CLI by Soywod
-- [Ollama](https://ollama.ai) — local LLM runner
-- [Anthropic Claude](https://anthropic.com) — cloud LLM backend option
-- Built with [uv](https://docs.astral.sh/uv/), [Typer](https://typer.tiangolo.com/),
-  [Pydantic](https://docs.pydantic.dev/), [PyMuPDF](https://pymupdf.readthedocs.io/)
+| Composant | Rôle |
+|-----------|------|
+| **Himalaya** (Rust, brew) | CLI IMAP/JMAP — fetch + download + archive |
+| **Ollama** (brew) + qwen2.5vl:7b | LLM vision local — classification factures |
+| **Anthropic SDK** | Backend alternatif Claude API |
+| **uv** (astral.sh) | Toolchain Python — install via `uv tool install` |
+| **Typer** | CLI framework |
+| **pydantic-settings** | Config TOML + env vars + Pydantic v2 |
+| **PyMuPDF** | Extraction texte + rendering image PDF |
+| **SQLite** (stdlib) | State DB locale (`~/.sparkcli/state.db`) |
+| **macOS Keychain** (`security`) | Stockage encrypté des App Passwords |
+
+---
+
+## Roadmap v2 (idées)
+
+- Cron / launchd auto
+- OCR Tesseract fallback pour PDFs image-only (au lieu de vision LLM lourd)
+- Support `.docx`, `.png`, `.jpg`
+- Web UI de validation
+- Multi-machines avec sync state.db
+- OAuth2 Gmail (pour comptes Google Workspace)
