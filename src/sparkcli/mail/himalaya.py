@@ -63,8 +63,11 @@ class HimalayaAdapter(MailAdapter):
             )
         envelopes: list[EmailEnvelope] = []
         for raw in raw_envelopes:
-            if not raw.get("has_attachment", False):
-                continue  # MAIL-02 Python-side filter
+            # NOTE: Himalaya 1.2.0 `has_attachment` field is UNRELIABLE on Gmail —
+            # returns false even when MIME multipart contains real attachments.
+            # We drop the filter and let download_attachments + .pdf extension filter
+            # in the runner do the actual gating. Cost: one `attachment download` call
+            # per envelope, but exits cleanly with empty dir when no attachments exist.
             env = self._parse_envelope(raw, mailbox.name)
             if env is not None:
                 envelopes.append(env)

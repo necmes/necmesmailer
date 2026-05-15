@@ -117,8 +117,9 @@ def test_list_inbox_envelopes_parses_fixture(
     with patch("sparkcli.mail.himalaya.subprocess.run") as mock_run:
         mock_run.return_value = _completed(stdout=fixture_json)
         result = adapter.list_inbox_envelopes(mailbox)
-    # Only the has_attachment=true entry should be returned
-    assert len(result) == 1
+    # Both fixture entries are returned (Himalaya `has_attachment` is unreliable on Gmail
+    # — actual filtering happens at attachment-download + .pdf extension stage).
+    assert len(result) == 2
     env = result[0]
     assert isinstance(env, EmailEnvelope)
     # message_id stripped of angle brackets by Pydantic validator
@@ -128,20 +129,25 @@ def test_list_inbox_envelopes_parses_fixture(
     assert env.subject == "Facture Octobre 2026"
 
 
-def test_list_inbox_envelopes_filters_has_attachment_false(
+def test_list_inbox_envelopes_does_not_filter_has_attachment(
     adapter: HimalayaAdapter,
     mailbox: MailboxConfig,
 ) -> None:
-    """The second fixture entry (has_attachment=false) must be excluded."""
+    """All entries are returned regardless of has_attachment flag.
+
+    Rationale: Himalaya 1.2.0 `has_attachment` is unreliable on Gmail (returns false
+    even when MIME multipart contains real attachments). Actual filtering happens at
+    attachment-download + .pdf extension stage in the runner.
+    """
     fixture_data = json.loads(_fixture_json("envelope_list_sample.json"))
-    # Confirm fixture has 2 entries: 1 true, 1 false
+    # Fixture has 2 entries: 1 true, 1 false
     assert len(fixture_data) == 2
     fixture_json = json.dumps(fixture_data)
     with patch("sparkcli.mail.himalaya.subprocess.run") as mock_run:
         mock_run.return_value = _completed(stdout=fixture_json)
         result = adapter.list_inbox_envelopes(mailbox)
-    assert len(result) == 1
-    assert result[0].has_attachment is True
+    # Both pass through — filtering deferred to download stage
+    assert len(result) == 2
 
 
 def test_list_inbox_envelopes_handles_empty_array(
