@@ -9,6 +9,7 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "anthropic>=0.101,<1.0",
+    "html2text>=2024.2.26",
     "keyring>=25.7,<26.0",
     "ollama>=0.6,<1.0",
     "prompt-toolkit>=3.0.52",

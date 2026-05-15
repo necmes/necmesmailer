@@ -12,7 +12,10 @@ from __future__ import annotations
 
 import re
 import unicodedata
+import zipfile
 from collections.abc import Callable
+
+import html2text
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -104,6 +107,45 @@ def _rename_downloaded(env: EmailEnvelope, files: list[Path]) -> list[Path]:
     return out
 
 
+# Module-level html2text converter — created once, body_width=0 disables wrapping (the
+# TUI has its own viewport scroll).
+_HTML2TEXT = html2text.HTML2Text()
+_HTML2TEXT.body_width = 0
+_HTML2TEXT.ignore_images = True
+_HTML2TEXT.ignore_emphasis = False
+_HTML2TEXT.ignore_links = False
+_HTML2TEXT.unicode_snob = True
+_HTML2TEXT.single_line_break = True
+
+_HTML_MARKER_RE = re.compile(
+    r"<(?:html|body|div|p|br|table|tr|td|span|a|img|h[1-6]|ul|ol|li|head|meta)\b",
+    re.IGNORECASE,
+)
+
+
+def _render_body(body: str) -> str:
+    """Convert HTML email body to readable plain text. Pass plain-text bodies through.
+
+    Himalaya returns headers + body (plain-text part when multipart, raw HTML when the
+    mail is HTML-only). HTML-only mails render as raw tags in the TUI — convert them
+    via html2text to a markdown-ish form readable inline.
+
+    Detection: presence of common HTML opening tags. False positives on plain-text with
+    `<div>` mentions are acceptable (html2text on a plain string is a near no-op).
+    """
+    if not body:
+        return body
+    if not _HTML_MARKER_RE.search(body):
+        return body
+    try:
+        converted = _HTML2TEXT.handle(body)
+    except Exception:  # noqa: BLE001 — html2text edge cases shouldn't crash the TUI
+        return body
+    # Collapse runs of 3+ blank lines down to 2 (html2text loves them)
+    converted = re.sub(r"\n{3,}", "\n\n", converted).strip()
+    return converted or body
+
+
 def _download_and_rename(
     adapter: HimalayaAdapter, env: EmailEnvelope, dest: Path
 ) -> list[Path]:
@@ -118,25 +160,77 @@ def _download_and_rename(
     return _rename_downloaded(env, new_files)
 
 
-def _download_pdf_only(
+def _download_pdf_or_pending_zip(
     adapter: HimalayaAdapter, env: EmailEnvelope, dest: Path
-) -> list[Path]:
-    """Download all PJ from the envelope, KEEP only `.pdf`, delete the rest. Rename PDFs.
+) -> tuple[list[Path], list[Path]]:
+    """First-pass DL: keep renamed PDFs. If no PDF but ZIP(s) present, return ZIPs pending.
 
-    Himalaya has no per-PJ filter — we DL everything then prune. The non-PDF files are
-    only removed if they were *newly* written by this call (don't touch pre-existing).
+    Returns `(renamed_pdfs, pending_zips)`:
+    - When PDF found: renamed PDF paths, empty pending list. Non-PDF new files deleted.
+    - When no PDF but ZIP(s): empty PDF list, ZIPs kept on disk awaiting user decision.
+      Other non-PDF non-ZIP new files deleted.
+    - When neither: empty lists. All new files deleted.
     """
     before = {p for p in dest.iterdir() if p.is_file()} if dest.exists() else set()
     all_files = adapter.download_attachments(env, dest)
     new_files = [p for p in all_files if p not in before]
     pdfs = [p for p in new_files if p.suffix.lower() == ".pdf"]
-    for p in new_files:
-        if p.suffix.lower() != ".pdf":
+    zips = [p for p in new_files if p.suffix.lower() == ".zip"]
+    others = [p for p in new_files if p.suffix.lower() not in (".pdf", ".zip")]
+
+    if pdfs:
+        for p in zips + others:
             try:
                 p.unlink()
             except OSError:
                 pass
-    return _rename_downloaded(env, pdfs)
+        return _rename_downloaded(env, pdfs), []
+
+    # No PDF — delete others, keep zips for user decision
+    for p in others:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    return [], zips
+
+
+def _extract_and_delete_zips(
+    env: EmailEnvelope, zips: list[Path], dest: Path
+) -> list[Path]:
+    """Extract each ZIP into `dest` (flatten member names), delete ZIP, rename results.
+
+    Path-traversal-safe: every member is reduced to `Path(member).name` so nested paths,
+    `..` segments, and absolute paths all collapse to a single basename inside `dest`.
+    Collisions append `-2`, `-3`. Failed extracts leave the ZIP on disk untouched.
+    """
+    extracted: list[Path] = []
+    for z in zips:
+        try:
+            with zipfile.ZipFile(z) as zf:
+                for member in zf.namelist():
+                    if member.endswith("/"):
+                        continue
+                    safe_name = Path(member).name
+                    if not safe_name:
+                        continue
+                    target = dest / safe_name
+                    stem = Path(safe_name).stem
+                    ext = Path(safe_name).suffix
+                    i = 2
+                    while target.exists():
+                        target = dest / f"{stem}-{i}{ext}"
+                        i += 1
+                    with zf.open(member) as src, open(target, "wb") as out:
+                        out.write(src.read())
+                    extracted.append(target)
+        except (zipfile.BadZipFile, OSError):
+            continue  # leave the bad zip on disk for user inspection
+        try:
+            z.unlink()
+        except OSError:
+            pass
+    return _rename_downloaded(env, extracted)
 
 
 def _download_remaining(
@@ -231,7 +325,8 @@ def _run_triage_menu(
     viewport_rows: int,
     on_act_current: Callable[[int], bool] | None = None,
     on_read_current: Callable[[int], str | None] | None = None,
-    on_download_current: Callable[[int, bool], tuple[bool, str]] | None = None,
+    on_download_current: Callable[[int, bool], tuple[bool, str, list[str] | None]] | None = None,
+    on_zip_confirm: Callable[[int, bool], tuple[bool, str]] | None = None,
 ) -> TriageResult:
     """Run the prompt_toolkit TUI and return the user's action.
 
@@ -260,6 +355,12 @@ def _run_triage_menu(
     # Rows whose first `d` press already downloaded the PDFs. Second `d` press on the same
     # row triggers `full=True` to grab remaining non-PDF attachments.
     pdf_done: set[int] = set()
+    # When `d` finds no PDF but a ZIP exists, we pause for a yes/no prompt instead of
+    # silently deleting the ZIP. `confirm_zip_idx` is the row awaiting confirmation
+    # (None when no prompt pending). Caller wrappers persist actual ZIP paths under
+    # the envelope's message_id (so reindex after `e` deletions is not needed).
+    confirm_zip_idx: int | None = None
+    confirm_zip_names: list[str] = []
 
     # Helpers ----------------------------------------------------------------
 
@@ -285,7 +386,8 @@ def _run_triage_menu(
         body = on_read_current(cursor)
         if body is None:
             return "✗ échec lecture"
-        read_content = body.splitlines() or ["(corps vide)"]
+        rendered = _render_body(body)
+        read_content = rendered.splitlines() or ["(corps vide)"]
         read_offset = 0
         read_idx = cursor
         mode = "read"
@@ -334,6 +436,10 @@ def _run_triage_menu(
 
     def render_status() -> FormattedText:
         msg_suffix = f"  | {last_msg}" if last_msg else ""
+        if confirm_zip_idx is not None:
+            names = ", ".join(confirm_zip_names)
+            prompt = f"ZIP détecté: {names} — extraire ? [y]es / [n]o"
+            return FormattedText([("class:status", prompt + msg_suffix)])
         if mode == "read":
             total = len(read_content)
             line_from = read_offset + 1 if total else 0
@@ -443,6 +549,20 @@ def _run_triage_menu(
 
     @kb.add("n")
     def _(event):
+        """Confirm refuse (when ZIP prompt active) OR clear selection (list mode)."""
+        nonlocal last_msg, confirm_zip_idx
+        if confirm_zip_idx is not None:
+            idx = confirm_zip_idx
+            if on_zip_confirm is not None:
+                try:
+                    on_zip_confirm(idx, False)
+                except Exception:  # noqa: BLE001
+                    pass
+            last_msg = "✗ ZIP ignoré"
+            confirm_zip_idx = None
+            confirm_zip_names.clear()
+            event.app.invalidate()
+            return
         if mode == "read":
             return
         selected.clear()
@@ -451,6 +571,8 @@ def _run_triage_menu(
     def _(event):
         """List mode: enter read mode on cursor. Read mode: no-op."""
         nonlocal last_msg
+        if confirm_zip_idx is not None:
+            return
         if mode == "read":
             return
         err = _enter_read_mode()
@@ -463,6 +585,8 @@ def _run_triage_menu(
     @kb.add("f5")
     @kb.add("c-r")
     def _(event):
+        if confirm_zip_idx is not None:
+            return
         if mode == "read":
             return
         event.app.exit(result=TriageResult(action="refresh"))
@@ -472,14 +596,17 @@ def _run_triage_menu(
         """Download attachments of current row WITHOUT archiving. Works in both modes.
 
         First `d` press on a row: PDF-only download.
+            - If mail has no PDF but at least one ZIP, enters a `y/n` confirm overlay
+              asking whether to extract the ZIP. ZIPs are NOT deleted until decision.
         Second `d` press on the same row: download remaining (non-PDF) attachments.
-        Third+ press: no-op with status message.
         """
-        nonlocal last_msg
+        nonlocal last_msg, confirm_zip_idx
         if on_download_current is None:
             last_msg = "✗ download indisponible"
             event.app.invalidate()
             return
+        if confirm_zip_idx is not None:
+            return  # blocked: resolve confirm prompt first
         if mode == "read":
             idx = read_idx
         else:
@@ -490,9 +617,15 @@ def _run_triage_menu(
             idx = cursor
         full = idx in pdf_done
         try:
-            ok, info = on_download_current(idx, full)
+            ok, info, pending = on_download_current(idx, full)
         except Exception as exc:  # noqa: BLE001 — surface as status, don't crash TUI
             last_msg = f"✗ erreur DL: {exc}"
+            event.app.invalidate()
+            return
+        if pending:
+            confirm_zip_idx = idx
+            confirm_zip_names[:] = pending
+            last_msg = ""
             event.app.invalidate()
             return
         if ok:
@@ -505,10 +638,38 @@ def _run_triage_menu(
             last_msg = f"✗ DL: {info}"
         event.app.invalidate()
 
+    @kb.add("y")
+    def _(event):
+        """Confirm extract: accept ZIP extraction for the pending row."""
+        nonlocal last_msg, confirm_zip_idx
+        if confirm_zip_idx is None or on_zip_confirm is None:
+            return
+        idx = confirm_zip_idx
+        try:
+            ok, info = on_zip_confirm(idx, True)
+        except Exception as exc:  # noqa: BLE001
+            last_msg = f"✗ extract: {exc}"
+            confirm_zip_idx = None
+            confirm_zip_names.clear()
+            event.app.invalidate()
+            return
+        if ok:
+            pdf_done.add(idx)
+            last_msg = f"✓ ZIP extrait: {info}"
+            if mode == "read":
+                _exit_read_mode()
+        else:
+            last_msg = f"✗ extract: {info}"
+        confirm_zip_idx = None
+        confirm_zip_names.clear()
+        event.app.invalidate()
+
     @kb.add("e")
     def _(event):
         """List mode: act on cursor + remove row. Read mode: same act, then back to list."""
         nonlocal cursor, offset, last_msg
+        if confirm_zip_idx is not None:
+            return
         if mode == "read":
             if on_act_current is None:
                 last_msg = "✗ aucune action configurée"
@@ -594,6 +755,8 @@ def _run_triage_menu(
     @kb.add("enter")
     def _(event):
         nonlocal last_msg
+        if confirm_zip_idx is not None:
+            return
         if mode == "read":
             _exit_read_mode()
             last_msg = ""
@@ -605,7 +768,20 @@ def _run_triage_menu(
     @kb.add("escape")
     @kb.add("c-c")
     def _(event):
-        nonlocal last_msg
+        """Cancel ZIP confirm if pending, else exit current mode/app."""
+        nonlocal last_msg, confirm_zip_idx
+        if confirm_zip_idx is not None:
+            idx = confirm_zip_idx
+            if on_zip_confirm is not None:
+                try:
+                    on_zip_confirm(idx, False)
+                except Exception:  # noqa: BLE001
+                    pass
+            last_msg = "✗ ZIP ignoré"
+            confirm_zip_idx = None
+            confirm_zip_names.clear()
+            event.app.invalidate()
+            return
         if mode == "read":
             _exit_read_mode()
             last_msg = ""
@@ -687,28 +863,55 @@ def triage_mailbox(
             return adapter.read_message_body(envelopes[idx])
 
         triage_dl_root = Path(str(settings.output.root)).expanduser() if settings.output.root else None
+        # ZIPs left on disk pending user y/n decision. Keyed by message_id (stable across
+        # row deletions) so reindex after `e` is not required.
+        pending_zips: dict[str, tuple[list[Path], Path]] = {}
 
-        def _download_current(idx: int, full: bool) -> tuple[bool, str]:
+        def _download_current(idx: int, full: bool) -> tuple[bool, str, list[str] | None]:
             if triage_dl_root is None:
-                return False, "output.root non configuré"
+                return False, "output.root non configuré", None
             dest = triage_dl_root / mailbox.name
             try:
                 dest.mkdir(parents=True, exist_ok=True)
             except OSError as exc:
-                return False, f"mkdir {dest}: {exc}"
+                return False, f"mkdir {dest}: {exc}", None
             env = envelopes[idx]
             try:
                 if full:
                     downloaded = _download_remaining(adapter, env, dest)
-                else:
-                    downloaded = _download_pdf_only(adapter, env, dest)
+                    items[idx] = _format_envelope(env, downloaded=True)
+                    if not downloaded:
+                        return True, "aucun autre fichier", None
+                    return True, ", ".join(p.name for p in downloaded), None
+                pdfs, zips = _download_pdf_or_pending_zip(adapter, env, dest)
             except MailAdapterError as exc:
-                return False, str(exc)
-            # Swap row label to show green check (downloaded marker survives until refresh)
+                return False, str(exc), None
+            if pdfs:
+                items[idx] = _format_envelope(env, downloaded=True)
+                return True, ", ".join(p.name for p in pdfs), None
+            if zips:
+                pending_zips[env.message_id] = (zips, dest)
+                return True, "", [z.name for z in zips]
+            return True, "aucun PDF", None
+
+        def _zip_confirm(idx: int, accept: bool) -> tuple[bool, str]:
+            env = envelopes[idx]
+            entry = pending_zips.pop(env.message_id, None)
+            if entry is None:
+                return False, "aucun ZIP pending"
+            zips, dest = entry
+            if not accept:
+                for z in zips:
+                    try:
+                        z.unlink()
+                    except OSError:
+                        pass
+                return True, "ZIP supprimé"
+            extracted = _extract_and_delete_zips(env, zips, dest)
+            if not extracted:
+                return False, "extract échoué"
             items[idx] = _format_envelope(env, downloaded=True)
-            if not downloaded:
-                return True, "aucun autre fichier" if full else "aucun PDF"
-            return True, ", ".join(p.name for p in downloaded)
+            return True, ", ".join(p.name for p in extracted)
 
         result = _run_triage_menu(
             items,
@@ -717,6 +920,7 @@ def triage_mailbox(
             on_act_current=_archive_current,
             on_read_current=_read_current,
             on_download_current=_download_current,
+            on_zip_confirm=_zip_confirm,
         )
 
         if result.action == "refresh":
@@ -851,19 +1055,46 @@ def grab_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
         def _read_current(idx: int) -> str | None:
             return adapter.read_message_body(envelopes[idx])
 
-        def _download_current(idx: int, full: bool) -> tuple[bool, str]:
+        pending_zips: dict[str, tuple[list[Path], Path]] = {}
+
+        def _download_current(idx: int, full: bool) -> tuple[bool, str, list[str] | None]:
             env = envelopes[idx]
             try:
                 if full:
                     downloaded = _download_remaining(adapter, env, mailbox_dest)
-                else:
-                    downloaded = _download_pdf_only(adapter, env, mailbox_dest)
+                    items[idx] = _format_envelope(env, downloaded=True)
+                    if not downloaded:
+                        return True, "aucun autre fichier", None
+                    return True, ", ".join(p.name for p in downloaded), None
+                pdfs, zips = _download_pdf_or_pending_zip(adapter, env, mailbox_dest)
             except MailAdapterError as exc:
-                return False, str(exc)
+                return False, str(exc), None
+            if pdfs:
+                items[idx] = _format_envelope(env, downloaded=True)
+                return True, ", ".join(p.name for p in pdfs), None
+            if zips:
+                pending_zips[env.message_id] = (zips, mailbox_dest)
+                return True, "", [z.name for z in zips]
+            return True, "aucun PDF", None
+
+        def _zip_confirm(idx: int, accept: bool) -> tuple[bool, str]:
+            env = envelopes[idx]
+            entry = pending_zips.pop(env.message_id, None)
+            if entry is None:
+                return False, "aucun ZIP pending"
+            zips, dest = entry
+            if not accept:
+                for z in zips:
+                    try:
+                        z.unlink()
+                    except OSError:
+                        pass
+                return True, "ZIP supprimé"
+            extracted = _extract_and_delete_zips(env, zips, dest)
+            if not extracted:
+                return False, "extract échoué"
             items[idx] = _format_envelope(env, downloaded=True)
-            if not downloaded:
-                return True, "aucun autre fichier" if full else "aucun PDF"
-            return True, ", ".join(p.name for p in downloaded)
+            return True, ", ".join(p.name for p in extracted)
 
         result = _run_triage_menu(
             items,
@@ -872,6 +1103,7 @@ def grab_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
             on_act_current=_grab_current,
             on_read_current=_read_current,
             on_download_current=_download_current,
+            on_zip_confirm=_zip_confirm,
         )
 
         if result.action == "refresh":
