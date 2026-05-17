@@ -1,5 +1,5 @@
 [project]
-name = "sparkcli"
+name = "necmesmailer"
 version = "0.1.0"
 description = "Triage TUI for Gmail invoices + Pennylane integration via Himalaya."
 readme = "README.md"
@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.scripts]
-sparkcli = "sparkcli.cli:app"
+necmesmailer = "necmesmailer.cli:app"
 
 [build-system]
 requires = ["uv_build>=0.11.13,<0.12.0"]

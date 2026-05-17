@@ -1,4 +1,4 @@
-"""Tests for sparkcli.sink.adapter — InvoiceSinkAdapter ABC + error hierarchy.
+"""Tests for necmesmailer.sink.adapter — InvoiceSinkAdapter ABC + error hierarchy.
 
 Covers (SINK-01, SINK-04, SINK-07):
 - ABC enforcement: InvoiceSinkAdapter() raises TypeError.
@@ -14,7 +14,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from sparkcli.sink.adapter import (
+from necmesmailer.sink.adapter import (
     InvoiceSinkAdapter,
     InvoiceSinkError,
     SinkAuthError,
@@ -24,7 +24,7 @@ from sparkcli.sink.adapter import (
     SinkTransportError,
     SinkValidationError,
 )
-from sparkcli.sink.types import SinkPushResult
+from necmesmailer.sink.types import SinkPushResult
 
 
 def test_invoice_sink_adapter_cannot_be_instantiated_directly() -> None:

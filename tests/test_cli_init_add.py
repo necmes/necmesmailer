@@ -1,6 +1,6 @@
-"""Tests for sparkcli init + add commands (Phase 5.1 — UX setup helpers).
+"""Tests for necmesmailer init + add commands (Phase 5.1 — UX setup helpers).
 
-RED phase: all tests will fail until src/sparkcli/setup.py + cli.py wiring are implemented.
+RED phase: all tests will fail until src/necmesmailer/setup.py + cli.py wiring are implemented.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from typer.testing import CliRunner
 
-from sparkcli.cli import app
+from necmesmailer.cli import app
 
 runner = CliRunner()
 
@@ -28,7 +28,7 @@ def _make_config_with_mailbox(tmp_path: Path) -> Path:
     """Write a minimal valid config.toml that already has one mailbox."""
     cfg = tmp_path / "config.toml"
     cfg.write_text(
-        "# sparkcli config — managed by `sparkcli init` / `sparkcli add`\n"
+        "# necmesmailer config — managed by `necmesmailer init` / `necmesmailer add`\n"
         "\n"
         "[[mailboxes]]\n"
         'name = "existing"\n'
@@ -58,23 +58,23 @@ def _make_config_with_mailbox(tmp_path: Path) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# sparkcli init — filesystem creation tests
+# necmesmailer init — filesystem creation tests
 # ---------------------------------------------------------------------------
 
 
 def test_init_creates_config_file_at_default_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """init creates config.toml at ~/.config/sparkcli/config.toml (via HOME monkeypatch)."""
+    """init creates config.toml at ~/.config/necmesmailer/config.toml (via HOME monkeypatch)."""
     monkeypatch.setenv("HOME", str(tmp_path))
-    expected = tmp_path / ".config" / "sparkcli" / "config.toml"
+    expected = tmp_path / ".config" / "necmesmailer" / "config.toml"
     result = runner.invoke(app, ["init"])
     assert result.exit_code == 0, result.output
     assert expected.exists(), f"Config file not created: {expected}"
 
 
 def test_init_creates_parent_dir_if_missing(tmp_path: Path) -> None:
-    """init creates ~/.config/sparkcli/ if it doesn't exist."""
+    """init creates ~/.config/necmesmailer/ if it doesn't exist."""
     cfg_path = tmp_path / "subdir" / "config.toml"
     result = runner.invoke(app, ["init", "--config", str(cfg_path)])
     assert result.exit_code == 0, result.output
@@ -85,11 +85,11 @@ def test_init_creates_parent_dir_if_missing(tmp_path: Path) -> None:
 def test_init_creates_state_db_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """init creates ~/.sparkcli/ for state.db."""
+    """init creates ~/.necmesmailer/ for state.db."""
     monkeypatch.setenv("HOME", str(tmp_path))
     result = runner.invoke(app, ["init"])
     assert result.exit_code == 0, result.output
-    state_dir = tmp_path / ".sparkcli"
+    state_dir = tmp_path / ".necmesmailer"
     assert state_dir.is_dir()
 
 
@@ -135,7 +135,7 @@ def test_init_writes_valid_toml_loadable_by_settings(
 
 
 # ---------------------------------------------------------------------------
-# sparkcli add — error path tests (no config, validation)
+# necmesmailer add — error path tests (no config, validation)
 # ---------------------------------------------------------------------------
 
 
@@ -278,7 +278,7 @@ def test_add_duplicate_name_routes_to_pennylane_attach_prompt(tmp_path: Path) ->
 
 
 # ---------------------------------------------------------------------------
-# sparkcli add — keyring + env secret storage tests
+# necmesmailer add — keyring + env secret storage tests
 # ---------------------------------------------------------------------------
 
 
@@ -316,7 +316,7 @@ def test_add_keyring_invokes_security_with_correct_argv(tmp_path: Path) -> None:
         "security",
         "add-generic-password",
         "-s",
-        "sparkcli-boite1",
+        "necmesmailer-boite1",
         "-a",
         "alice@gmail.com",
         "-w",
@@ -342,7 +342,7 @@ def test_add_env_appends_to_env_file_with_chmod_600(tmp_path: Path) -> None:
     runner.invoke(app, ["init", "--config", str(cfg)])
 
     # Patch himalaya config write to avoid needing full settings roundtrip
-    with patch("sparkcli.setup.write_himalaya_config"):
+    with patch("necmesmailer.setup.write_himalaya_config"):
         result = runner.invoke(
             app,
             [
@@ -365,7 +365,7 @@ def test_add_env_appends_to_env_file_with_chmod_600(tmp_path: Path) -> None:
     env_file = cfg.parent / ".env"
     assert env_file.exists()
     content = env_file.read_text(encoding="utf-8")
-    assert "SPARKCLI_BOITE1_APP_PASSWORD=abcdefghijklmnop" in content
+    assert "NECMESMAILER_BOITE1_APP_PASSWORD=abcdefghijklmnop" in content
 
     # Permissions: owner read+write only (0o600)
     mode = stat.S_IMODE(env_file.stat().st_mode)
@@ -373,7 +373,7 @@ def test_add_env_appends_to_env_file_with_chmod_600(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# sparkcli add — TOML append + round-trip tests
+# necmesmailer add — TOML append + round-trip tests
 # ---------------------------------------------------------------------------
 
 
@@ -382,7 +382,7 @@ def test_add_appends_mailbox_block_to_toml(tmp_path: Path) -> None:
     cfg = tmp_path / "config.toml"
     runner.invoke(app, ["init", "--config", str(cfg)])
 
-    with patch("sparkcli.setup.write_himalaya_config"):
+    with patch("necmesmailer.setup.write_himalaya_config"):
         result = runner.invoke(
             app,
             [
@@ -421,8 +421,8 @@ def test_add_french_locale_sets_archive_folder_tous_les_messages(
     cfg = tmp_path / "config.toml"
     runner.invoke(app, ["init", "--config", str(cfg)])
 
-    with patch("sparkcli.setup.write_himalaya_config"), patch(
-        "sparkcli.setup._detect_gmail_archive_folder",
+    with patch("necmesmailer.setup.write_himalaya_config"), patch(
+        "necmesmailer.setup._detect_gmail_archive_folder",
         return_value=None,  # detector fails → placeholder kept (set by --french-locale)
     ):
         result = runner.invoke(
@@ -461,8 +461,8 @@ def test_add_auto_detects_fr_archive_folder_via_himalaya(tmp_path: Path) -> None
     cfg = tmp_path / "config.toml"
     runner.invoke(app, ["init", "--config", str(cfg)])
 
-    with patch("sparkcli.setup.write_himalaya_config"), patch(
-        "sparkcli.setup._detect_gmail_archive_folder",
+    with patch("necmesmailer.setup.write_himalaya_config"), patch(
+        "necmesmailer.setup._detect_gmail_archive_folder",
         return_value="[Gmail]/Tous les messages",
     ):
         result = runner.invoke(
@@ -496,8 +496,8 @@ def test_add_auto_detect_fallback_when_probe_fails(tmp_path: Path) -> None:
     cfg = tmp_path / "config.toml"
     runner.invoke(app, ["init", "--config", str(cfg)])
 
-    with patch("sparkcli.setup.write_himalaya_config"), patch(
-        "sparkcli.setup._detect_gmail_archive_folder", return_value=None
+    with patch("necmesmailer.setup.write_himalaya_config"), patch(
+        "necmesmailer.setup._detect_gmail_archive_folder", return_value=None
     ):
         result = runner.invoke(
             app,
@@ -526,7 +526,7 @@ def test_add_auto_detect_fallback_when_probe_fails(tmp_path: Path) -> None:
 
 def test_detect_gmail_archive_folder_parses_himalaya_json(tmp_path: Path) -> None:
     """_detect_gmail_archive_folder finds the `\\All`-flagged folder in JSON output."""
-    from sparkcli.setup import _detect_gmail_archive_folder
+    from necmesmailer.setup import _detect_gmail_archive_folder
 
     himalaya_cfg = tmp_path / "himalaya.toml"
     himalaya_cfg.write_text("# placeholder\n", encoding="utf-8")
@@ -539,7 +539,7 @@ def test_detect_gmail_archive_folder_parses_himalaya_json(tmp_path: Path) -> Non
             {"name": "[Gmail]/Brouillons", "desc": "\\Drafts, \\HasNoChildren"},
         ]
     )
-    with patch("sparkcli.setup.subprocess.run") as mock_run:
+    with patch("necmesmailer.setup.subprocess.run") as mock_run:
         mock_run.return_value = MagicMock(
             returncode=0, stdout=fake_output, stderr=""
         )
@@ -560,20 +560,20 @@ def test_detect_gmail_archive_folder_returns_none_on_subprocess_error(
     tmp_path: Path,
 ) -> None:
     """_detect_gmail_archive_folder returns None when himalaya is unreachable."""
-    from sparkcli.setup import _detect_gmail_archive_folder
+    from necmesmailer.setup import _detect_gmail_archive_folder
 
     himalaya_cfg = tmp_path / "himalaya.toml"
     himalaya_cfg.write_text("# placeholder\n", encoding="utf-8")
 
-    with patch("sparkcli.setup.subprocess.run") as mock_run:
+    with patch("necmesmailer.setup.subprocess.run") as mock_run:
         mock_run.side_effect = FileNotFoundError("himalaya not installed")
         assert _detect_gmail_archive_folder(himalaya_cfg, "perso") is None
 
-    with patch("sparkcli.setup.subprocess.run") as mock_run:
+    with patch("necmesmailer.setup.subprocess.run") as mock_run:
         mock_run.return_value = MagicMock(returncode=1, stdout="", stderr="boom")
         assert _detect_gmail_archive_folder(himalaya_cfg, "perso") is None
 
-    with patch("sparkcli.setup.subprocess.run") as mock_run:
+    with patch("necmesmailer.setup.subprocess.run") as mock_run:
         mock_run.return_value = MagicMock(returncode=0, stdout="not json", stderr="")
         assert _detect_gmail_archive_folder(himalaya_cfg, "perso") is None
 
@@ -582,7 +582,7 @@ def test_detect_gmail_archive_folder_returns_none_when_no_all_flag(
     tmp_path: Path,
 ) -> None:
     """When the JSON has no folder with `\\All`, return None (don't guess)."""
-    from sparkcli.setup import _detect_gmail_archive_folder
+    from necmesmailer.setup import _detect_gmail_archive_folder
 
     himalaya_cfg = tmp_path / "himalaya.toml"
     himalaya_cfg.write_text("# placeholder\n", encoding="utf-8")
@@ -593,7 +593,7 @@ def test_detect_gmail_archive_folder_returns_none_when_no_all_flag(
             {"name": "[Gmail]/Trash", "desc": "\\Trash, \\HasNoChildren"},
         ]
     )
-    with patch("sparkcli.setup.subprocess.run") as mock_run:
+    with patch("necmesmailer.setup.subprocess.run") as mock_run:
         mock_run.return_value = MagicMock(
             returncode=0, stdout=fake_output, stderr=""
         )
@@ -601,7 +601,7 @@ def test_detect_gmail_archive_folder_returns_none_when_no_all_flag(
 
 
 # ---------------------------------------------------------------------------
-# sparkcli add — himalaya re-generation
+# necmesmailer add — himalaya re-generation
 # ---------------------------------------------------------------------------
 
 
@@ -610,7 +610,7 @@ def test_add_regenerates_himalaya_toml(tmp_path: Path) -> None:
     cfg = tmp_path / "config.toml"
     runner.invoke(app, ["init", "--config", str(cfg)])
 
-    with patch("sparkcli.setup.write_himalaya_config") as mock_write:
+    with patch("necmesmailer.setup.write_himalaya_config") as mock_write:
         result = runner.invoke(
             app,
             [
@@ -633,7 +633,7 @@ def test_add_regenerates_himalaya_toml(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# sparkcli add — security: password must never appear in output
+# necmesmailer add — security: password must never appear in output
 # ---------------------------------------------------------------------------
 
 
@@ -643,7 +643,7 @@ def test_add_never_logs_password(tmp_path: Path, capsys) -> None:
     runner.invoke(app, ["init", "--config", str(cfg)])
     secret = "s3cr3tpassw0rdXX"
 
-    with patch("sparkcli.setup.write_himalaya_config"):
+    with patch("necmesmailer.setup.write_himalaya_config"):
         result = runner.invoke(
             app,
             [
@@ -666,18 +666,18 @@ def test_add_never_logs_password(tmp_path: Path, capsys) -> None:
 
 
 # ---------------------------------------------------------------------------
-# sparkcli add — env var naming convention
+# necmesmailer add — env var naming convention
 # ---------------------------------------------------------------------------
 
 
 def test_add_password_source_env_creates_dotenv_with_correct_var_name(
     tmp_path: Path,
 ) -> None:
-    """Env var name for mailbox 'my_acct' must be SPARKCLI_MY_ACCT_APP_PASSWORD."""
+    """Env var name for mailbox 'my_acct' must be NECMESMAILER_MY_ACCT_APP_PASSWORD."""
     cfg = tmp_path / "config.toml"
     runner.invoke(app, ["init", "--config", str(cfg)])
 
-    with patch("sparkcli.setup.write_himalaya_config"):
+    with patch("necmesmailer.setup.write_himalaya_config"):
         result = runner.invoke(
             app,
             [
@@ -698,11 +698,11 @@ def test_add_password_source_env_creates_dotenv_with_correct_var_name(
     assert result.exit_code == 0, result.output
     env_file = cfg.parent / ".env"
     content = env_file.read_text(encoding="utf-8")
-    assert "SPARKCLI_MY_ACCT_APP_PASSWORD=abcdefghijklmnop" in content
+    assert "NECMESMAILER_MY_ACCT_APP_PASSWORD=abcdefghijklmnop" in content
 
 
 # ---------------------------------------------------------------------------
-# sparkcli --help — smoke: new commands visible
+# necmesmailer --help — smoke: new commands visible
 # ---------------------------------------------------------------------------
 
 
@@ -724,12 +724,12 @@ def test_add_prompts_for_pennylane_after_gmail_success_user_declines(
 ) -> None:
     """D-08: user declines the post-Gmail Pennylane prompt → exit 0, no Pennylane state.
 
-    No pennylane_token_source in TOML; no SPARKCLI_*_PENNYLANE_TOKEN in .env.
+    No pennylane_token_source in TOML; no NECMESMAILER_*_PENNYLANE_TOKEN in .env.
     """
     cfg = tmp_path / "config.toml"
     runner.invoke(app, ["init", "--config", str(cfg)])
 
-    with patch("sparkcli.setup.write_himalaya_config"):
+    with patch("necmesmailer.setup.write_himalaya_config"):
         result = runner.invoke(
             app,
             [
@@ -763,7 +763,7 @@ def test_add_prompts_for_pennylane_after_gmail_success_user_accepts_env(
     cfg = tmp_path / "config.toml"
     runner.invoke(app, ["init", "--config", str(cfg)])
 
-    with patch("sparkcli.setup.write_himalaya_config"):
+    with patch("necmesmailer.setup.write_himalaya_config"):
         result = runner.invoke(
             app,
             [
@@ -787,7 +787,7 @@ def test_add_prompts_for_pennylane_after_gmail_success_user_accepts_env(
     assert mb["pennylane_token_source"] == "env"
     env_file = cfg.parent / ".env"
     content = env_file.read_text(encoding="utf-8")
-    assert "SPARKCLI_BOITE1_PENNYLANE_TOKEN=pnly-test-token-DO-NOT-LEAK" in content
+    assert "NECMESMAILER_BOITE1_PENNYLANE_TOKEN=pnly-test-token-DO-NOT-LEAK" in content
     # .env still chmod 0o600 (app password line + pennylane line)
     mode = stat.S_IMODE(env_file.stat().st_mode)
     assert mode == 0o600, f"Expected 0o600, got {oct(mode)}"
@@ -807,8 +807,8 @@ def test_add_prompts_for_pennylane_after_gmail_success_user_accepts_keyring(
         return MagicMock(returncode=0, stdout="", stderr="")
 
     with (
-        patch("sparkcli.setup.subprocess.run", side_effect=_fake_run),
-        patch("sparkcli.setup.write_himalaya_config"),
+        patch("necmesmailer.setup.subprocess.run", side_effect=_fake_run),
+        patch("necmesmailer.setup.write_himalaya_config"),
     ):
         result = runner.invoke(
             app,
@@ -832,7 +832,7 @@ def test_add_prompts_for_pennylane_after_gmail_success_user_accepts_keyring(
     mb = parsed["mailboxes"][0]
     assert mb["pennylane_token_source"] == "keyring"
     # The Pennylane keyring call must match config.py:
-    # keyring.get_password("sparkcli", "pennylane:boite1:api-token")
+    # keyring.get_password("necmesmailer", "pennylane:boite1:api-token")
     pennylane_call = next(
         (
             argv
@@ -850,7 +850,7 @@ def test_add_prompts_for_pennylane_after_gmail_success_user_accepts_keyring(
         "security",
         "add-generic-password",
         "-s",
-        "sparkcli",
+        "necmesmailer",
         "-a",
         "pennylane:boite1:api-token",
         "-w",
@@ -867,10 +867,10 @@ def test_add_prompts_for_pennylane_after_gmail_success_user_accepts_keyring(
 def test_add_existing_name_attaches_pennylane_without_gmail_reprompt(
     tmp_path: Path,
 ) -> None:
-    """D-09: sparkcli add <existing-name> skips Gmail entirely, jumps to Pennylane prompt."""
+    """D-09: necmesmailer add <existing-name> skips Gmail entirely, jumps to Pennylane prompt."""
     cfg = _make_config_with_mailbox(tmp_path)
 
-    with patch("sparkcli.setup.write_himalaya_config"):
+    with patch("necmesmailer.setup.write_himalaya_config"):
         result = runner.invoke(
             app,
             ["add", "--config", str(cfg), "--name", "existing"],
@@ -888,7 +888,7 @@ def test_add_existing_name_attaches_pennylane_without_gmail_reprompt(
     env_file = cfg.parent / ".env"
     assert env_file.exists()
     content = env_file.read_text(encoding="utf-8")
-    assert "SPARKCLI_EXISTING_PENNYLANE_TOKEN=pnly-attach-tk" in content
+    assert "NECMESMAILER_EXISTING_PENNYLANE_TOKEN=pnly-attach-tk" in content
 
 
 def test_add_existing_name_skipping_pennylane_is_a_noop(tmp_path: Path) -> None:
@@ -913,7 +913,7 @@ def test_add_pennylane_existing_mailbox_preserves_other_mailboxes(
     cfg = tmp_path / "config.toml"
     runner.invoke(app, ["init", "--config", str(cfg)])
     # Add two mailboxes
-    with patch("sparkcli.setup.write_himalaya_config"):
+    with patch("necmesmailer.setup.write_himalaya_config"):
         runner.invoke(
             app,
             [
@@ -954,7 +954,7 @@ def test_add_pennylane_existing_mailbox_preserves_other_mailboxes(
     )
 
     # Attach Pennylane to boite1 only
-    with patch("sparkcli.setup.write_himalaya_config"):
+    with patch("necmesmailer.setup.write_himalaya_config"):
         result = runner.invoke(
             app,
             ["add", "--config", str(cfg), "--name", "boite1"],
@@ -1002,7 +1002,7 @@ def test_add_pennylane_token_never_logged_on_error(tmp_path: Path) -> None:
     runner.invoke(app, ["init", "--config", str(cfg)])
     secret_token = "pnly-tk-NEVER-LOG-ME"
 
-    with patch("sparkcli.setup.write_himalaya_config"):
+    with patch("necmesmailer.setup.write_himalaya_config"):
         result = runner.invoke(
             app,
             [
@@ -1032,7 +1032,7 @@ def test_add_env_appends_pennylane_token_to_env_file(tmp_path: Path) -> None:
     cfg = tmp_path / "config.toml"
     runner.invoke(app, ["init", "--config", str(cfg)])
 
-    with patch("sparkcli.setup.write_himalaya_config"):
+    with patch("necmesmailer.setup.write_himalaya_config"):
         result = runner.invoke(
             app,
             [
@@ -1054,15 +1054,15 @@ def test_add_env_appends_pennylane_token_to_env_file(tmp_path: Path) -> None:
     env_file = cfg.parent / ".env"
     content = env_file.read_text(encoding="utf-8")
     # Both lines present
-    assert "SPARKCLI_BOITE1_APP_PASSWORD=abcdefghijklmnop" in content
-    assert "SPARKCLI_BOITE1_PENNYLANE_TOKEN=pnly-tk-env" in content
+    assert "NECMESMAILER_BOITE1_APP_PASSWORD=abcdefghijklmnop" in content
+    assert "NECMESMAILER_BOITE1_PENNYLANE_TOKEN=pnly-tk-env" in content
     # chmod preserved
     mode = stat.S_IMODE(env_file.stat().st_mode)
     assert mode == 0o600, f"Expected 0o600, got {oct(mode)}"
 
 
 def test_add_keyring_invokes_security_for_pennylane(tmp_path: Path) -> None:
-    """D-10: pennylane keyring call uses service='sparkcli', account='pennylane:<name>:api-token'."""
+    """D-10: pennylane keyring call uses service='necmesmailer', account='pennylane:<name>:api-token'."""
     cfg = tmp_path / "config.toml"
     runner.invoke(app, ["init", "--config", str(cfg)])
     recorded_calls: list = []
@@ -1072,8 +1072,8 @@ def test_add_keyring_invokes_security_for_pennylane(tmp_path: Path) -> None:
         return MagicMock(returncode=0, stdout="", stderr="")
 
     with (
-        patch("sparkcli.setup.subprocess.run", side_effect=_fake_run),
-        patch("sparkcli.setup.write_himalaya_config"),
+        patch("necmesmailer.setup.subprocess.run", side_effect=_fake_run),
+        patch("necmesmailer.setup.write_himalaya_config"),
     ):
         result = runner.invoke(
             app,
@@ -1103,7 +1103,7 @@ def test_add_keyring_invokes_security_for_pennylane(tmp_path: Path) -> None:
         "security",
         "add-generic-password",
         "-s",
-        "sparkcli",
+        "necmesmailer",
         "-a",
         "pennylane:boite1:api-token",
         "-w",

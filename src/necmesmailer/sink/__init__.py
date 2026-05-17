@@ -1,4 +1,4 @@
-"""sparkcli.sink — invoice sink adapter abstraction (SINK-01, SINK-02, SINK-04, SINK-07).
+"""necmesmailer.sink — invoice sink adapter abstraction (SINK-01, SINK-02, SINK-04, SINK-07).
 
 Public surface:
 - InvoiceSinkAdapter: ABC bound to one mailbox at construction (D-14).
@@ -9,7 +9,7 @@ Public surface:
 - make_sink: factory dispatch on per-mailbox pennylane_token_source.
 """
 
-from sparkcli.sink.adapter import (
+from necmesmailer.sink.adapter import (
     InvoiceSinkAdapter,
     InvoiceSinkError,
     SinkAuthError,
@@ -20,9 +20,9 @@ from sparkcli.sink.adapter import (
     SinkTransportError,
     SinkValidationError,
 )
-from sparkcli.sink.factory import make_sink
-from sparkcli.sink.noop import NoopSinkAdapter
-from sparkcli.sink.types import SinkPushResult
+from necmesmailer.sink.factory import make_sink
+from necmesmailer.sink.noop import NoopSinkAdapter
+from necmesmailer.sink.types import SinkPushResult
 
 __all__ = [
     "InvoiceSinkAdapter",

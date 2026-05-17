@@ -25,5 +25,5 @@ claude_model = "claude-haiku-4-5"
 root = "~/Downloads"
 subdir_template = "{mailbox_name}/{year}"
 
-state_db_path = "~/.sparkcli/state.db"
-himalaya_config_path = "~/.config/sparkcli/himalaya.toml"
+state_db_path = "~/.necmesmailer/state.db"
+himalaya_config_path = "~/.config/necmesmailer/himalaya.toml"

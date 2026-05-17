@@ -1,4 +1,4 @@
-"""sparkcli configuration layer — Pydantic settings with TOML primary source + env override."""
+"""necmesmailer configuration layer — Pydantic settings with TOML primary source + env override."""
 
 from __future__ import annotations
 
@@ -95,18 +95,18 @@ class TriageConfig(BaseModel):
 
 
 class SparkCliSettings(BaseSettings):
-    """Top-level sparkcli settings loaded from TOML + env vars."""
+    """Top-level necmesmailer settings loaded from TOML + env vars."""
 
     mailboxes: list[MailboxConfig]  # REQUIRED — no default
     llm: LLMConfig = LLMConfig()
     pennylane: PennylaneConfig = PennylaneConfig()
     output: OutputConfig = OutputConfig()
     triage: TriageConfig = TriageConfig()
-    state_db_path: Path = Path("~/.sparkcli/state.db").expanduser()
-    himalaya_config_path: Path = Path("~/.config/sparkcli/himalaya.toml").expanduser()
+    state_db_path: Path = Path("~/.necmesmailer/state.db").expanduser()
+    himalaya_config_path: Path = Path("~/.config/necmesmailer/himalaya.toml").expanduser()
 
     model_config = SettingsConfigDict(
-        env_prefix="SPARKCLI_",
+        env_prefix="NECMESMAILER_",
         env_nested_delimiter="__",
         env_file=".env",
         env_file_encoding="utf-8",
@@ -138,24 +138,24 @@ def load_settings(config_path: Path | None = None) -> SparkCliSettings:
 
     Path resolution order:
     1. ``config_path`` argument if provided
-    2. ``SPARKCLI_CONFIG_PATH`` env var if set
-    3. Default: ``~/.config/sparkcli/config.toml``
+    2. ``NECMESMAILER_CONFIG_PATH`` env var if set
+    3. Default: ``~/.config/necmesmailer/config.toml``
 
     Raises:
         ConfigError: if the file is missing, malformed TOML, or fails Pydantic validation.
     """
     if config_path is not None:
         resolved = Path(config_path).expanduser()
-    elif env_path := os.environ.get("SPARKCLI_CONFIG_PATH"):
+    elif env_path := os.environ.get("NECMESMAILER_CONFIG_PATH"):
         resolved = Path(env_path).expanduser()
     else:
-        resolved = Path("~/.config/sparkcli/config.toml").expanduser()
+        resolved = Path("~/.config/necmesmailer/config.toml").expanduser()
 
     # Validate file existence before letting pydantic-settings silently produce defaults
     if not resolved.exists():
         raise ConfigError(
             f"config file not found: {resolved}\n"
-            "Create one at that path or point to a custom path via --config or SPARKCLI_CONFIG_PATH."
+            "Create one at that path or point to a custom path via --config or NECMESMAILER_CONFIG_PATH."
         )
 
     try:
@@ -193,9 +193,9 @@ def get_mailbox_password(mailbox: MailboxConfig) -> str | None:
         The password string, or None if not found/unset.
     """
     if mailbox.password_source == "keyring":
-        return keyring.get_password("sparkcli", f"mailbox:{mailbox.name}:app-password")
+        return keyring.get_password("necmesmailer", f"mailbox:{mailbox.name}:app-password")
     # env path
-    env_var = f"SPARKCLI_{mailbox.name.upper()}_APP_PASSWORD"
+    env_var = f"NECMESMAILER_{mailbox.name.upper()}_APP_PASSWORD"
     return os.environ.get(env_var)
 
 
@@ -207,12 +207,12 @@ def get_mailbox_pennylane_token(mailbox: MailboxConfig) -> str | None:
       - source is set but env var / keyring entry is missing.
 
     Token storage backends per D-10:
-      env:     ``SPARKCLI_<NAME_UPPER>_PENNYLANE_TOKEN``
-      keyring: service=``sparkcli``, account=``pennylane:<mailbox.name>:api-token``
+      env:     ``NECMESMAILER_<NAME_UPPER>_PENNYLANE_TOKEN``
+      keyring: service=``necmesmailer``, account=``pennylane:<mailbox.name>:api-token``
     """
     if mailbox.pennylane_token_source is None:
         return None
     if mailbox.pennylane_token_source == "keyring":
-        return keyring.get_password("sparkcli", f"pennylane:{mailbox.name}:api-token")
-    env_var = f"SPARKCLI_{mailbox.name.upper()}_PENNYLANE_TOKEN"
+        return keyring.get_password("necmesmailer", f"pennylane:{mailbox.name}:api-token")
+    env_var = f"NECMESMAILER_{mailbox.name.upper()}_PENNYLANE_TOKEN"
     return os.environ.get(env_var)

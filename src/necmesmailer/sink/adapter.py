@@ -1,11 +1,11 @@
-"""sparkcli sink — InvoiceSinkAdapter ABC + error hierarchy (SINK-01, SINK-02, SINK-04, SINK-07)."""
+"""necmesmailer sink — InvoiceSinkAdapter ABC + error hierarchy (SINK-01, SINK-02, SINK-04, SINK-07)."""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from pathlib import Path
 
-from sparkcli.sink.types import SinkPushResult
+from necmesmailer.sink.types import SinkPushResult
 
 
 class InvoiceSinkError(Exception):
@@ -95,8 +95,8 @@ class InvoiceSinkAdapter(ABC):
     (T-05-01-01).
 
     Concrete impls:
-      - :class:`sparkcli.sink.pennylane.PennylaneSinkAdapter` (Plan 05-02)
-      - :class:`sparkcli.sink.noop.NoopSinkAdapter`
+      - :class:`necmesmailer.sink.pennylane.PennylaneSinkAdapter` (Plan 05-02)
+      - :class:`necmesmailer.sink.noop.NoopSinkAdapter`
 
     Future: TiimeSinkAdapter, IndySinkAdapter (deferred — see CONTEXT 'Deferred Ideas').
     """

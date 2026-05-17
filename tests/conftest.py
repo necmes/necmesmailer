@@ -19,7 +19,7 @@ def pennylane_test_token() -> str:
 @pytest.fixture
 def mailbox_with_pennylane():
     """Per-mailbox MailboxConfig with Pennylane env-source enabled."""
-    from sparkcli.config import MailboxConfig
+    from necmesmailer.config import MailboxConfig
 
     return MailboxConfig(
         name="boite1",

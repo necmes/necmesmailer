@@ -1,12 +1,12 @@
-"""Tests for sparkcli.sink.noop — NoopSinkAdapter (D-11)."""
+"""Tests for necmesmailer.sink.noop — NoopSinkAdapter (D-11)."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from sparkcli.sink.adapter import InvoiceSinkAdapter
-from sparkcli.sink.noop import NoopSinkAdapter
-from sparkcli.sink.types import SinkPushResult
+from necmesmailer.sink.adapter import InvoiceSinkAdapter
+from necmesmailer.sink.noop import NoopSinkAdapter
+from necmesmailer.sink.types import SinkPushResult
 
 
 def test_noop_push_returns_not_configured(tmp_path: Path) -> None:

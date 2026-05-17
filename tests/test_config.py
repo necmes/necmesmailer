@@ -1,4 +1,4 @@
-"""Unit tests for sparkcli.config — Pydantic settings layer."""
+"""Unit tests for necmesmailer.config — Pydantic settings layer."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from sparkcli.config import (
+from necmesmailer.config import (
     ConfigError,
     MailboxConfig,
     PennylaneConfig,
@@ -48,18 +48,18 @@ def test_invalid_llm_backend_value_raises_config_error(tmp_path):
 
 def test_path_fields_expanduser():
     settings = load_settings(FIXTURE)
-    assert settings.state_db_path == Path.home() / ".sparkcli" / "state.db"
+    assert settings.state_db_path == Path.home() / ".necmesmailer" / "state.db"
     assert settings.output.root == Path.home() / "Downloads"
 
 
 def test_env_var_overrides_llm_backend(monkeypatch):
-    monkeypatch.setenv("SPARKCLI_LLM__BACKEND", "claude")
+    monkeypatch.setenv("NECMESMAILER_LLM__BACKEND", "claude")
     settings = load_settings(FIXTURE)
     assert settings.llm.backend == "claude"
 
 
 def test_get_mailbox_password_via_env(monkeypatch):
-    monkeypatch.setenv("SPARKCLI_BOITE2_APP_PASSWORD", "secret123")
+    monkeypatch.setenv("NECMESMAILER_BOITE2_APP_PASSWORD", "secret123")
     mailbox = MailboxConfig(name="boite2", email="bob@gmail.com", password_source="env")
     assert get_mailbox_password(mailbox) == "secret123"
 
@@ -71,12 +71,12 @@ def test_get_mailbox_password_via_keyring_mocked(monkeypatch):
         )
         result = get_mailbox_password(mailbox)
     assert result == "keychain-pwd"
-    mock_kp.assert_called_once_with("sparkcli", "mailbox:boite1:app-password")
+    mock_kp.assert_called_once_with("necmesmailer", "mailbox:boite1:app-password")
 
 
 def test_secrets_never_appear_in_settings_repr(monkeypatch):
     """Passwords are never fields of SparkCliSettings; repr is safe by construction."""
-    monkeypatch.setenv("SPARKCLI_BOITE1_APP_PASSWORD", "topsecret")
+    monkeypatch.setenv("NECMESMAILER_BOITE1_APP_PASSWORD", "topsecret")
     settings = load_settings(FIXTURE)
     assert "topsecret" not in repr(settings)
 
@@ -160,7 +160,7 @@ def test_settings_pennylane_base_url_overridable_via_toml(tmp_path):
 
 
 def test_get_mailbox_pennylane_token_via_env(monkeypatch):
-    monkeypatch.setenv("SPARKCLI_BOITE1_PENNYLANE_TOKEN", "tk-from-env")
+    monkeypatch.setenv("NECMESMAILER_BOITE1_PENNYLANE_TOKEN", "tk-from-env")
     mailbox = MailboxConfig(
         name="boite1",
         email="alice@gmail.com",
@@ -172,7 +172,7 @@ def test_get_mailbox_pennylane_token_via_env(monkeypatch):
 
 def test_get_mailbox_pennylane_token_via_keyring_mocked(monkeypatch):
     with patch(
-        "sparkcli.config.keyring.get_password", return_value="tk-from-keyring"
+        "necmesmailer.config.keyring.get_password", return_value="tk-from-keyring"
     ) as mock_kp:
         mailbox = MailboxConfig(
             name="boite1",
@@ -182,11 +182,11 @@ def test_get_mailbox_pennylane_token_via_keyring_mocked(monkeypatch):
         )
         result = get_mailbox_pennylane_token(mailbox)
     assert result == "tk-from-keyring"
-    mock_kp.assert_called_once_with("sparkcli", "pennylane:boite1:api-token")
+    mock_kp.assert_called_once_with("necmesmailer", "pennylane:boite1:api-token")
 
 
 def test_get_mailbox_pennylane_token_returns_none_when_unset_env(monkeypatch):
-    monkeypatch.delenv("SPARKCLI_BOITE1_PENNYLANE_TOKEN", raising=False)
+    monkeypatch.delenv("NECMESMAILER_BOITE1_PENNYLANE_TOKEN", raising=False)
     mailbox = MailboxConfig(
         name="boite1",
         email="alice@gmail.com",
@@ -199,7 +199,7 @@ def test_get_mailbox_pennylane_token_returns_none_when_unset_env(monkeypatch):
 def test_get_mailbox_pennylane_token_returns_none_when_token_source_none(monkeypatch):
     """Defensive: never consult env or keyring when the mailbox is not opted in."""
     # Set the env var anyway — function must NOT return it.
-    monkeypatch.setenv("SPARKCLI_BOITE1_PENNYLANE_TOKEN", "tk-should-not-be-read")
+    monkeypatch.setenv("NECMESMAILER_BOITE1_PENNYLANE_TOKEN", "tk-should-not-be-read")
     mailbox = MailboxConfig(
         name="boite1",
         email="alice@gmail.com",
@@ -211,6 +211,6 @@ def test_get_mailbox_pennylane_token_returns_none_when_token_source_none(monkeyp
 
 def test_pennylane_token_never_appears_in_settings_repr(monkeypatch):
     """Tokens are not Pydantic fields; repr is safe by construction (T-05-01-01)."""
-    monkeypatch.setenv("SPARKCLI_BOITE1_PENNYLANE_TOKEN", "tk-leaky-token-9999")
+    monkeypatch.setenv("NECMESMAILER_BOITE1_PENNYLANE_TOKEN", "tk-leaky-token-9999")
     settings = load_settings(FIXTURE)
     assert "tk-leaky-token-9999" not in repr(settings)

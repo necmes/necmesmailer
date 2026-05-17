@@ -1,4 +1,4 @@
-"""sparkcli sink — domain types (SinkPushResult)."""
+"""necmesmailer sink — domain types (SinkPushResult)."""
 
 from __future__ import annotations
 

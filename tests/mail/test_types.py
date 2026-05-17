@@ -1,4 +1,4 @@
-"""Unit tests for sparkcli.mail.types — Pydantic models EmailEnvelope and AttachmentInfo."""
+"""Unit tests for necmesmailer.mail.types — Pydantic models EmailEnvelope and AttachmentInfo."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from sparkcli.mail.adapter import MailAdapter, MailAdapterError
-from sparkcli.mail.types import AttachmentInfo, EmailEnvelope
+from necmesmailer.mail.adapter import MailAdapter, MailAdapterError
+from necmesmailer.mail.types import AttachmentInfo, EmailEnvelope
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -173,7 +173,7 @@ def test_mail_adapter_subclass_must_implement_three_methods() -> None:
 
 def test_mail_adapter_subclass_with_all_methods_instantiates() -> None:
     """A concrete subclass implementing all abstract methods can be instantiated."""
-    from sparkcli.config import MailboxConfig
+    from necmesmailer.config import MailboxConfig
 
     class ConcreteAdapter(MailAdapter):
         def list_inbox_envelopes(self, mailbox: MailboxConfig) -> list[EmailEnvelope]:

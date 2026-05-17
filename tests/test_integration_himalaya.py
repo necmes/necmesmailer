@@ -1,4 +1,4 @@
-"""Integration smoke — gated by SPARKCLI_INTEGRATION=1; runs against real Gmail via Himalaya."""
+"""Integration smoke — gated by NECMESMAILER_INTEGRATION=1; runs against real Gmail via Himalaya."""
 
 from __future__ import annotations
 
@@ -10,15 +10,15 @@ from pathlib import Path
 import pytest
 
 pytestmark = pytest.mark.skipif(
-    os.environ.get("SPARKCLI_INTEGRATION") != "1",
-    reason="SPARKCLI_INTEGRATION=1 required for live Himalaya / Gmail smoke",
+    os.environ.get("NECMESMAILER_INTEGRATION") != "1",
+    reason="NECMESMAILER_INTEGRATION=1 required for live Himalaya / Gmail smoke",
 )
 
 
 def _user_config_path() -> Path:
     # Allow override; default to standard location
     return Path(
-        os.environ.get("SPARKCLI_CONFIG_PATH", "~/.config/sparkcli/config.toml")
+        os.environ.get("NECMESMAILER_CONFIG_PATH", "~/.config/necmesmailer/config.toml")
     ).expanduser()
 
 
@@ -26,13 +26,13 @@ def test_doctor_passes_before_integration() -> None:
     cfg = _user_config_path()
     assert cfg.exists(), f"need {cfg} for integration test"
     result = subprocess.run(
-        ["uv", "run", "sparkcli", "doctor", "--config", str(cfg)],
+        ["uv", "run", "necmesmailer", "doctor", "--config", str(cfg)],
         capture_output=True,
         text=True,
         timeout=60,
     )
     assert result.returncode == 0, (
-        f"sparkcli doctor failed (exit {result.returncode}). "
+        f"necmesmailer doctor failed (exit {result.returncode}). "
         f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     )
 
@@ -40,7 +40,7 @@ def test_doctor_passes_before_integration() -> None:
 def test_run_dry_run_against_real_gmail_exits_cleanly() -> None:
     cfg = _user_config_path()
     result = subprocess.run(
-        ["uv", "run", "sparkcli", "run", "--config", str(cfg), "--dryrun"],
+        ["uv", "run", "necmesmailer", "run", "--config", str(cfg), "--dryrun"],
         capture_output=True,
         text=True,
         timeout=180,  # IMAP fetch + downloads may take a while
@@ -50,7 +50,7 @@ def test_run_dry_run_against_real_gmail_exits_cleanly() -> None:
         f"unexpected exit {result.returncode}. stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     )
     # The summary block must be printed regardless of outcome
-    assert "sparkcli run" in result.stdout
+    assert "necmesmailer run" in result.stdout
     assert "envelopes=" in result.stdout
     # No Python traceback should ever leak
     assert "Traceback" not in result.stdout
@@ -62,24 +62,24 @@ def test_run_dry_run_against_real_gmail_exits_cleanly() -> None:
 
 
 @pytest.mark.skipif(
-    os.environ.get("SPARKCLI_INTEGRATION") != "1"
-    or os.environ.get("SPARKCLI_OLLAMA_DOWN_TEST") != "1",
+    os.environ.get("NECMESMAILER_INTEGRATION") != "1"
+    or os.environ.get("NECMESMAILER_OLLAMA_DOWN_TEST") != "1",
     reason=(
-        "SPARKCLI_INTEGRATION=1 AND SPARKCLI_OLLAMA_DOWN_TEST=1 required. "
-        "Set SPARKCLI_OLLAMA_DOWN_TEST=1 only when Ollama is intentionally stopped."
+        "NECMESMAILER_INTEGRATION=1 AND NECMESMAILER_OLLAMA_DOWN_TEST=1 required. "
+        "Set NECMESMAILER_OLLAMA_DOWN_TEST=1 only when Ollama is intentionally stopped."
     ),
 )
 def test_run_fails_fast_when_ollama_down() -> None:
     """Prove pre-flight ordering: Ollama-down error fires BEFORE any IMAP connection.
 
     Prerequisites:
-    - SPARKCLI_INTEGRATION=1 set
-    - SPARKCLI_OLLAMA_DOWN_TEST=1 set
+    - NECMESMAILER_INTEGRATION=1 set
+    - NECMESMAILER_OLLAMA_DOWN_TEST=1 set
     - Ollama must be stopped (e.g. `killall ollama` or `launchctl stop ollama`) before running
     """
     cfg = _user_config_path()
     result = subprocess.run(
-        ["uv", "run", "sparkcli", "run", "--config", str(cfg)],
+        ["uv", "run", "necmesmailer", "run", "--config", str(cfg)],
         capture_output=True,
         text=True,
         timeout=30,
@@ -98,8 +98,8 @@ def test_run_fails_fast_when_ollama_down() -> None:
 
 
 @pytest.mark.skipif(
-    os.environ.get("SPARKCLI_INTEGRATION") != "1",
-    reason="SPARKCLI_INTEGRATION=1 required for integration smoke",
+    os.environ.get("NECMESMAILER_INTEGRATION") != "1",
+    reason="NECMESMAILER_INTEGRATION=1 required for integration smoke",
 )
 @pytest.mark.skipif(
     shutil.which("himalaya") is None,
@@ -114,7 +114,7 @@ def test_integration_archive_dry_run_does_not_archive(tmp_path) -> None:
     cfg = _user_config_path()
     assert cfg.exists(), f"need {cfg} for integration test"
     result = subprocess.run(
-        ["uv", "run", "sparkcli", "run", "--config", str(cfg), "--dryrun"],
+        ["uv", "run", "necmesmailer", "run", "--config", str(cfg), "--dryrun"],
         capture_output=True,
         text=True,
         timeout=180,
@@ -131,4 +131,4 @@ def test_integration_archive_dry_run_does_not_archive(tmp_path) -> None:
     assert "Traceback" not in result.stdout
     assert "Traceback" not in result.stderr
     # TODO: Add non-dry-run integration test with real validation gate — requires
-    # user opt-in beyond SPARKCLI_INTEGRATION gate (would move actual emails).
+    # user opt-in beyond NECMESMAILER_INTEGRATION gate (would move actual emails).

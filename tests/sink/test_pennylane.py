@@ -1,4 +1,4 @@
-"""Tests for sparkcli.sink.pennylane — PennylaneSinkAdapter (Plan 05-02).
+"""Tests for necmesmailer.sink.pennylane — PennylaneSinkAdapter (Plan 05-02).
 
 Covers (SINK-03, SINK-05, SINK-06, CFG-08):
 - Construction: HTTPS guard (T-05-02-01), __repr__/__str__ never leak token (T-05-01-01).
@@ -24,14 +24,14 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
-from sparkcli.sink.adapter import (
+from necmesmailer.sink.adapter import (
     SinkAuthError,
     SinkPermissionError,
     SinkSupplierNotFoundError,
     SinkTransportError,
     SinkValidationError,
 )
-from sparkcli.sink.pennylane import PennylaneSinkAdapter
+from necmesmailer.sink.pennylane import PennylaneSinkAdapter
 
 
 # ---------------------------------------------------------------------------
@@ -357,7 +357,7 @@ class TestPushTerminalErrors:
         pdf = _make_pdf(tmp_path)
         sleeps: list[float] = []
         monkeypatch.setattr(
-            "sparkcli.sink.pennylane.time.sleep", lambda d: sleeps.append(d)
+            "necmesmailer.sink.pennylane.time.sleep", lambda d: sleeps.append(d)
         )
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -418,7 +418,7 @@ class TestPushRetryablePaths:
         pdf = _make_pdf(tmp_path)
         sleeps: list[float] = []
         monkeypatch.setattr(
-            "sparkcli.sink.pennylane.time.sleep", lambda d: sleeps.append(d)
+            "necmesmailer.sink.pennylane.time.sleep", lambda d: sleeps.append(d)
         )
         state = {"attempts": 0}
 
@@ -455,7 +455,7 @@ class TestPushRetryablePaths:
         pdf = _make_pdf(tmp_path)
         sleeps: list[float] = []
         monkeypatch.setattr(
-            "sparkcli.sink.pennylane.time.sleep", lambda d: sleeps.append(d)
+            "necmesmailer.sink.pennylane.time.sleep", lambda d: sleeps.append(d)
         )
         state = {"i": 0}
 
@@ -488,7 +488,7 @@ class TestPushRetryablePaths:
         pdf = _make_pdf(tmp_path)
         sleeps: list[float] = []
         monkeypatch.setattr(
-            "sparkcli.sink.pennylane.time.sleep", lambda d: sleeps.append(d)
+            "necmesmailer.sink.pennylane.time.sleep", lambda d: sleeps.append(d)
         )
         state = {"i": 0}
 
@@ -524,7 +524,7 @@ class TestPushRetryablePaths:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         pdf = _make_pdf(tmp_path)
-        monkeypatch.setattr("sparkcli.sink.pennylane.time.sleep", lambda _: None)
+        monkeypatch.setattr("necmesmailer.sink.pennylane.time.sleep", lambda _: None)
         attempts = {"n": 0}
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -553,7 +553,7 @@ class TestPushRetryablePaths:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         pdf = _make_pdf(tmp_path)
-        monkeypatch.setattr("sparkcli.sink.pennylane.time.sleep", lambda _: None)
+        monkeypatch.setattr("necmesmailer.sink.pennylane.time.sleep", lambda _: None)
         state = {"i": 0}
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -581,7 +581,7 @@ class TestPushRetryablePaths:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         pdf = _make_pdf(tmp_path)
-        monkeypatch.setattr("sparkcli.sink.pennylane.time.sleep", lambda _: None)
+        monkeypatch.setattr("necmesmailer.sink.pennylane.time.sleep", lambda _: None)
         state = {"i": 0}
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -609,7 +609,7 @@ class TestPushRetryablePaths:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         pdf = _make_pdf(tmp_path)
-        monkeypatch.setattr("sparkcli.sink.pennylane.time.sleep", lambda _: None)
+        monkeypatch.setattr("necmesmailer.sink.pennylane.time.sleep", lambda _: None)
 
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(503, text="unavailable")

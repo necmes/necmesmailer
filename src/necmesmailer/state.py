@@ -1,10 +1,10 @@
-"""sparkcli SQLite state DB bootstrap — processed_emails table + indexes.
+"""necmesmailer SQLite state DB bootstrap — processed_emails table + indexes.
 
 Only the helpers used by the current code paths (TUI `run` + Pennylane sink + idempotence)
 are kept here. The Phase 4 LLM-pipeline helpers (`mark_classified`, `mark_unanalyzable`,
 `mark_filed`, `mark_archived`, `mark_rejected`, `mark_archive_pending`, `mark_error`,
 `list_archive_pending`, `ArchivePendingRow`) and their corresponding `StatusLiteral` values
-were removed when the old `sparkcli run` pipeline was deleted. The schema and its
+were removed when the old `necmesmailer run` pipeline was deleted. The schema and its
 idempotent ALTER TABLE migrations remain intact so pre-existing DBs from before the purge
 still load without errors — the orphaned columns sit unused but cause no harm.
 """

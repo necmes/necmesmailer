@@ -26,13 +26,13 @@ This project uses the **GSD (Get Shit Done)** workflow. Planning artifacts live 
 
 ## Phase Order (from ROADMAP.md)
 
-1. **Foundation** — uv scaffold, config, secrets, SQLite state, `sparkcli doctor` pre-flight gates (Himalaya / Ollama / IMAP)
+1. **Foundation** — uv scaffold, config, secrets, SQLite state, `necmesmailer doctor` pre-flight gates (Himalaya / Ollama / IMAP)
 2. **Mail Access** — Himalaya adapter (Python wrapper around binary), email listing on 2 Gmail INBOX, PDF attachment download to controlled temp dir
 3. **LLM Classification** — PDF processing, LLM backend abstraction (Ollama + Claude), structured `InvoiceMetadata`
 4. **Validation & Archival** — filename construction, collision suffix, interactive `OK`/`KO <ids>`, Gmail archive via Himalaya, full CLI
 5. **Documentation & Polish** — README install guide (Himalaya + Ollama + App Password), backend-switch docs
 
-Phase 4 is the highest-risk integration phase. Phase 1 `sparkcli doctor` validates Himalaya install + Ollama + IMAP reachability before any integration code.
+Phase 4 is the highest-risk integration phase. Phase 1 `necmesmailer doctor` validates Himalaya install + Ollama + IMAP reachability before any integration code.
 
 ## Critical Constraints
 
@@ -44,7 +44,7 @@ Phase 4 is the highest-risk integration phase. Phase 1 `sparkcli doctor` validat
 - **macOS Unicode normalization NFC** for filenames (accents in company names).
 - **Date ambiguity** (FR/EN `05/06/2026`) surfaced via `date_ambiguous: bool` flag — never silently chosen.
 - **Image-only PDFs** detected and flagged (not silently sent blank to LLM) — OCR fallback deferred to v2.
-- **Himalaya config isolation** : sparkcli utilise son propre `--config` path pour ne pas interférer avec un usage Himalaya interactif côté user.
+- **Himalaya config isolation** : necmesmailer utilise son propre `--config` path pour ne pas interférer avec un usage Himalaya interactif côté user.
 
 ## Next Commands
 

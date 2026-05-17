@@ -11,9 +11,9 @@ from typing import Any
 
 from dateutil.parser import parse as parse_date
 
-from sparkcli.config import MailboxConfig, SparkCliSettings
-from sparkcli.mail.adapter import MailAdapter, MailAdapterError
-from sparkcli.mail.types import EmailEnvelope
+from necmesmailer.config import MailboxConfig, SparkCliSettings
+from necmesmailer.mail.adapter import MailAdapter, MailAdapterError
+from necmesmailer.mail.types import EmailEnvelope
 
 ENVELOPE_LIST_TIMEOUT = 30  # seconds — IMAP FETCH may be slow on large mailboxes
 ATTACHMENT_DOWNLOAD_TIMEOUT = 60  # seconds — PDFs may be several MB
@@ -269,7 +269,7 @@ class HimalayaAdapter(MailAdapter):
         # Himalaya 1.2.0 does NOT expose RFC 5322 Message-ID in `envelope list` JSON output,
         # and `message read --output json` returns the raw email body as a JSON-encoded string
         # (not structured headers). Gmail IMAP UIDs are stable per UIDVALIDITY epoch — sufficient
-        # for sparkcli idempotence as long as Gmail account config is unchanged.
+        # for necmesmailer idempotence as long as Gmail account config is unchanged.
         # Synthesized form: `imap-uid-<id>@<mailbox>` — clearly non-RFC-5322 to avoid collisions
         # with real Message-ID values.
         return f"imap-uid-{raw['id']}@{mailbox_name}"

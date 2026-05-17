@@ -1,4 +1,4 @@
-"""sparkcli sink — factory dispatch on per-mailbox pennylane_token_source.
+"""necmesmailer sink — factory dispatch on per-mailbox pennylane_token_source.
 
 T-05-01-01: the resolved token NEVER appears in any raised ``ConfigError``
 message. Error text references only the mailbox name (public) and the
@@ -11,14 +11,14 @@ where ``claude_api_key.get_secret_value()`` is unwrapped at the factory.
 
 from __future__ import annotations
 
-from sparkcli.config import (
+from necmesmailer.config import (
     ConfigError,
     MailboxConfig,
     PennylaneConfig,
     get_mailbox_pennylane_token,
 )
-from sparkcli.sink.adapter import InvoiceSinkAdapter
-from sparkcli.sink.noop import NoopSinkAdapter
+from necmesmailer.sink.adapter import InvoiceSinkAdapter
+from necmesmailer.sink.noop import NoopSinkAdapter
 
 
 def _resolve_pennylane_adapter() -> type:
@@ -28,7 +28,7 @@ def _resolve_pennylane_adapter() -> type:
     to simulate "Plan 05-02 not yet shipped" or "downstream raised after token
     resolution" scenarios without touching the runtime import path.
     """
-    from sparkcli.sink.pennylane import PennylaneSinkAdapter
+    from necmesmailer.sink.pennylane import PennylaneSinkAdapter
 
     return PennylaneSinkAdapter
 
@@ -49,7 +49,7 @@ def make_sink(
     Raises:
         ConfigError: when ``pennylane_token_source`` is set but the env var /
             keyring entry resolves to ``None`` — the user must run
-            ``sparkcli add <mailbox-name>`` to re-attach the Pennylane token.
+            ``necmesmailer add <mailbox-name>`` to re-attach the Pennylane token.
             The error message references the mailbox name and the source literal
             ONLY; never the resolved token value (T-05-01-01).
     """
@@ -65,7 +65,7 @@ def make_sink(
             f"mailbox {mailbox.name!r} has "
             f"pennylane_token_source={mailbox.pennylane_token_source!r} "
             f"but token is unset. "
-            f"Re-run `sparkcli add {mailbox.name}` to attach Pennylane."
+            f"Re-run `necmesmailer add {mailbox.name}` to attach Pennylane."
         )
 
     adapter_cls = _resolve_pennylane_adapter()

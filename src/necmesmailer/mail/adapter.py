@@ -5,8 +5,8 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from pathlib import Path
 
-from sparkcli.config import MailboxConfig
-from sparkcli.mail.types import EmailEnvelope
+from necmesmailer.config import MailboxConfig
+from necmesmailer.mail.types import EmailEnvelope
 
 
 class MailAdapterError(Exception):

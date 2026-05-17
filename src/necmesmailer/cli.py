@@ -1,4 +1,4 @@
-"""sparkcli CLI entry point — Typer app with --version, doctor (live), run (interactive TUI), init-himalaya."""
+"""necmesmailer CLI entry point — Typer app with --version, doctor (live), run (interactive TUI), init-himalaya."""
 
 from __future__ import annotations
 
@@ -8,24 +8,24 @@ from typing import Annotated, Literal
 
 import typer
 
-from sparkcli import __version__
-from sparkcli.config import ConfigError, load_settings
-from sparkcli.doctor import render_report, run_all_checks
-from sparkcli.himalaya_config import write_himalaya_config
-from sparkcli.setup import (
+from necmesmailer import __version__
+from necmesmailer.config import ConfigError, load_settings
+from necmesmailer.doctor import render_report, run_all_checks
+from necmesmailer.himalaya_config import write_himalaya_config
+from necmesmailer.setup import (
     add_mailbox,
     add_pennylane_to_mailbox,
     init_config,
     mailbox_exists,
 )
-from sparkcli.state import init_db
-from sparkcli.triage import triage_mailbox
+from necmesmailer.state import init_db
+from necmesmailer.triage import triage_mailbox
 
 _NAME_RE = re.compile(r"^[a-z0-9_-]+$")
-_DEFAULT_CONFIG = Path("~/.config/sparkcli/config.toml")
+_DEFAULT_CONFIG = Path("~/.config/necmesmailer/config.toml")
 
 app = typer.Typer(
-    name="sparkcli",
+    name="necmesmailer",
     help="Auto-classement factures email via Himalaya + LLM.",
     pretty_exceptions_enable=False,
     no_args_is_help=False,
@@ -34,7 +34,7 @@ app = typer.Typer(
 
 def _version_callback(value: bool) -> None:
     if value:
-        typer.echo(f"sparkcli {__version__}")
+        typer.echo(f"necmesmailer {__version__}")
         raise typer.Exit(0)
 
 
@@ -51,7 +51,7 @@ def main(
         ),
     ] = None,
 ) -> None:
-    """sparkcli — run `sparkcli doctor` to verify prerequisites, `sparkcli run` for the pipeline."""
+    """necmesmailer — run `necmesmailer doctor` to verify prerequisites, `necmesmailer run` for the pipeline."""
     if ctx.invoked_subcommand is None:
         typer.echo(ctx.get_help())
         raise typer.Exit(0)
@@ -64,7 +64,7 @@ def init(
         typer.Option(
             "--config",
             "-c",
-            help="Path to write config.toml (default: ~/.config/sparkcli/config.toml).",
+            help="Path to write config.toml (default: ~/.config/necmesmailer/config.toml).",
         ),
     ] = None,
     force: Annotated[
@@ -75,16 +75,16 @@ def init(
         ),
     ] = False,
 ) -> None:
-    """Create config dir + starter config.toml + state dir. Run once before `sparkcli add`."""
+    """Create config dir + starter config.toml + state dir. Run once before `necmesmailer add`."""
     cfg_path = config if config is not None else _DEFAULT_CONFIG
     try:
         written = init_config(Path(cfg_path), force=force)
     except FileExistsError as e:
-        typer.secho(f"sparkcli: {e}", fg=typer.colors.RED, err=True)
+        typer.secho(f"necmesmailer: {e}", fg=typer.colors.RED, err=True)
         raise typer.Exit(2) from None
 
-    typer.secho(f"sparkcli: config written to {written}", fg=typer.colors.GREEN)
-    typer.echo("Run `sparkcli add` to register your first Gmail account.")
+    typer.secho(f"necmesmailer: config written to {written}", fg=typer.colors.GREEN)
+    typer.echo("Run `necmesmailer add` to register your first Gmail account.")
     raise typer.Exit(0)
 
 
@@ -95,7 +95,7 @@ def add(
         typer.Option(
             "--config",
             "-c",
-            help="Path to config.toml (default: ~/.config/sparkcli/config.toml).",
+            help="Path to config.toml (default: ~/.config/necmesmailer/config.toml).",
         ),
     ] = None,
     name: Annotated[
@@ -146,7 +146,7 @@ def add(
 
     if not cfg_path.exists():
         typer.secho(
-            f"sparkcli: no config found at {cfg_path}. Run `sparkcli init` first.",
+            f"necmesmailer: no config found at {cfg_path}. Run `necmesmailer init` first.",
             fg=typer.colors.RED,
             err=True,
         )
@@ -159,7 +159,7 @@ def add(
     if name is not None:
         if not _NAME_RE.match(name):
             typer.secho(
-                f"sparkcli: invalid name '{name}'. Must match ^[a-z0-9_-]+$ "
+                f"necmesmailer: invalid name '{name}'. Must match ^[a-z0-9_-]+$ "
                 "(lowercase letters, digits, hyphens, underscores).",
                 fg=typer.colors.RED,
                 err=True,
@@ -221,7 +221,7 @@ def add(
         stripped_check = password.replace(" ", "")
         if len(stripped_check) != 16:
             typer.secho(
-                f"sparkcli: invalid App Password: expected 16 characters after stripping spaces, "
+                f"necmesmailer: invalid App Password: expected 16 characters after stripping spaces, "
                 f"got {len(stripped_check)}.",
                 fg=typer.colors.RED,
                 err=True,
@@ -251,18 +251,18 @@ def add(
             french_locale=french_locale,
         )
     except FileNotFoundError as e:
-        typer.secho(f"sparkcli: {e}", fg=typer.colors.RED, err=True)
+        typer.secho(f"necmesmailer: {e}", fg=typer.colors.RED, err=True)
         raise typer.Exit(2) from None
     except ValueError as e:
-        typer.secho(f"sparkcli: {e}", fg=typer.colors.RED, err=True)
+        typer.secho(f"necmesmailer: {e}", fg=typer.colors.RED, err=True)
         raise typer.Exit(2) from None
     except RuntimeError as e:
-        typer.secho(f"sparkcli: {e}", fg=typer.colors.RED, err=True)
+        typer.secho(f"necmesmailer: {e}", fg=typer.colors.RED, err=True)
         raise typer.Exit(1) from None
 
     typer.secho(
-        f"sparkcli: mailbox '{name}' added. Total: {total} mailbox(es). "
-        "Run `sparkcli doctor` to verify.",
+        f"necmesmailer: mailbox '{name}' added. Total: {total} mailbox(es). "
+        "Run `necmesmailer doctor` to verify.",
         fg=typer.colors.GREEN,
     )
 
@@ -271,13 +271,13 @@ def add(
     # les messages`). The probe is best-effort; if it failed, the placeholder
     # value remains and the user can edit config.toml manually.
     try:
-        from sparkcli.config import load_settings
+        from necmesmailer.config import load_settings
 
         reloaded = load_settings(cfg_path)
         for mb in reloaded.mailboxes:
             if mb.name == name:
                 typer.secho(
-                    f"sparkcli: archive folder for '{name}' = "
+                    f"necmesmailer: archive folder for '{name}' = "
                     f"'{mb.gmail_archive_folder}' (auto-detected).",
                     fg=typer.colors.BLUE,
                 )
@@ -308,7 +308,7 @@ def _run_pennylane_attach_prompt(cfg_path: Path, name: str) -> None:
     if source not in ("env", "keyring"):
         # T-05-02-04 — error mentions source LITERAL only, NEVER the token.
         typer.secho(
-            f"sparkcli: source Pennylane invalide: {source!r} "
+            f"necmesmailer: source Pennylane invalide: {source!r} "
             "(attendu : 'env' ou 'keyring').",
             fg=typer.colors.RED,
             err=True,
@@ -324,10 +324,10 @@ def _run_pennylane_attach_prompt(cfg_path: Path, name: str) -> None:
     except ValueError as e:
         # Defensive — _run_pennylane_attach_prompt is only called for known-good names,
         # but a race could still trip this.
-        typer.secho(f"sparkcli: {e}", fg=typer.colors.RED, err=True)
+        typer.secho(f"necmesmailer: {e}", fg=typer.colors.RED, err=True)
         raise typer.Exit(2) from None
     except RuntimeError as e:
-        typer.secho(f"sparkcli: {e}", fg=typer.colors.RED, err=True)
+        typer.secho(f"necmesmailer: {e}", fg=typer.colors.RED, err=True)
         raise typer.Exit(1) from None
     typer.secho(
         f"✓ Pennylane attaché à {name} (source : {source})",
@@ -340,7 +340,7 @@ def _load_settings_or_exit(config_path: Path | None = None):
     try:
         return load_settings(config_path)
     except ConfigError as e:
-        typer.secho(f"sparkcli: config error: {e}", fg=typer.colors.RED, err=True)
+        typer.secho(f"necmesmailer: config error: {e}", fg=typer.colors.RED, err=True)
         raise typer.Exit(2) from None
 
 
@@ -351,7 +351,7 @@ def doctor(
         typer.Option(
             "--config",
             "-c",
-            help="Path to sparkcli config.toml (default: ~/.config/sparkcli/config.toml).",
+            help="Path to necmesmailer config.toml (default: ~/.config/necmesmailer/config.toml).",
         ),
     ] = None,
 ) -> None:
@@ -363,7 +363,7 @@ def doctor(
         init_db(settings.state_db_path)
     except OSError as e:
         typer.secho(
-            f"sparkcli: cannot create state DB at {settings.state_db_path}: {e}",
+            f"necmesmailer: cannot create state DB at {settings.state_db_path}: {e}",
             fg=typer.colors.RED,
             err=True,
         )
@@ -380,25 +380,25 @@ def doctor(
 def init_himalaya(
     config: Annotated[
         Path | None,
-        typer.Option("--config", "-c", help="Path to sparkcli config.toml."),
+        typer.Option("--config", "-c", help="Path to necmesmailer config.toml."),
     ] = None,
     force: Annotated[
         bool,
         typer.Option("--force", help="Overwrite existing himalaya.toml."),
     ] = False,
 ) -> None:
-    """Generate ~/.config/sparkcli/himalaya.toml from config.toml."""
+    """Generate ~/.config/necmesmailer/himalaya.toml from config.toml."""
     settings = _load_settings_or_exit(config)
     target = settings.himalaya_config_path
     if target.exists() and not force:
         typer.secho(
-            f"sparkcli: {target} already exists. Use --force to overwrite.",
+            f"necmesmailer: {target} already exists. Use --force to overwrite.",
             fg=typer.colors.YELLOW,
             err=True,
         )
         raise typer.Exit(1)
     written = write_himalaya_config(settings)
-    typer.secho(f"sparkcli: wrote {written}", fg=typer.colors.GREEN)
+    typer.secho(f"necmesmailer: wrote {written}", fg=typer.colors.GREEN)
     raise typer.Exit(0)
 
 
@@ -432,7 +432,7 @@ def _pick_mailbox_interactive(mailboxes: list, allow_all: bool = True) -> str | 
 def run(
     config: Annotated[
         Path | None,
-        typer.Option("--config", "-c", help="Path to sparkcli config.toml."),
+        typer.Option("--config", "-c", help="Path to necmesmailer config.toml."),
     ] = None,
     mailbox: Annotated[
         str | None,
@@ -459,7 +459,7 @@ def run(
     settings = _load_settings_or_exit(config)
     if not settings.mailboxes:
         typer.secho(
-            "sparkcli: no mailboxes configured. Run `sparkcli add` first.",
+            "necmesmailer: no mailboxes configured. Run `necmesmailer add` first.",
             fg=typer.colors.RED,
             err=True,
         )
@@ -475,7 +475,7 @@ def run(
 
             if not sys.stdin.isatty():
                 typer.secho(
-                    "sparkcli: run requires a TTY (or pass --mailbox <name>).",
+                    "necmesmailer: run requires a TTY (or pass --mailbox <name>).",
                     fg=typer.colors.RED,
                     err=True,
                 )
@@ -485,7 +485,7 @@ def run(
     target = next((mb for mb in settings.mailboxes if mb.name == chosen_name), None)
     if target is None:
         typer.secho(
-            f"sparkcli: mailbox '{chosen_name}' not found in config.",
+            f"necmesmailer: mailbox '{chosen_name}' not found in config.",
             fg=typer.colors.RED,
             err=True,
         )
@@ -498,18 +498,18 @@ def run(
 def mailboxes(
     config: Annotated[
         Path | None,
-        typer.Option("--config", "-c", help="Path to sparkcli config.toml."),
+        typer.Option("--config", "-c", help="Path to necmesmailer config.toml."),
     ] = None,
 ) -> None:
     """List configured Gmail mailboxes."""
     settings = _load_settings_or_exit(config)
     if not settings.mailboxes:
         typer.secho(
-            "sparkcli: no mailboxes configured. Run `sparkcli add` to register one.",
+            "necmesmailer: no mailboxes configured. Run `necmesmailer add` to register one.",
             fg=typer.colors.YELLOW,
         )
         raise typer.Exit(0)
-    typer.echo(f"sparkcli: {len(settings.mailboxes)} mailbox(es) configurée(s)")
+    typer.echo(f"necmesmailer: {len(settings.mailboxes)} mailbox(es) configurée(s)")
     typer.echo("")
     typer.echo(
         f"  {'#':>3}  {'name':<16}  {'email':<32}  {'auth':<14}  {'archive folder'}"

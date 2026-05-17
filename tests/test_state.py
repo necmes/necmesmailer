@@ -1,4 +1,4 @@
-"""Unit tests for sparkcli.state — SQLite bootstrap."""
+"""Unit tests for necmesmailer.state — SQLite bootstrap."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from sparkcli.state import get_connection, init_db
+from necmesmailer.state import get_connection, init_db
 
 
 def test_init_db_creates_file_and_parent_dir(tmp_path):
@@ -89,7 +89,7 @@ def test_get_connection_commits_on_success_and_rolls_back_on_exception(tmp_path)
 
 
 def test_is_processed_returns_false_for_unknown_message_id(tmp_path: Path) -> None:
-    from sparkcli.state import is_processed
+    from necmesmailer.state import is_processed
 
     db = tmp_path / "state.db"
     init_db(db)
@@ -97,7 +97,7 @@ def test_is_processed_returns_false_for_unknown_message_id(tmp_path: Path) -> No
 
 
 def test_is_processed_returns_true_after_mark_downloaded(tmp_path: Path) -> None:
-    from sparkcli.state import is_processed, mark_downloaded
+    from necmesmailer.state import is_processed, mark_downloaded
 
     db = tmp_path / "state.db"
     init_db(db)
@@ -106,7 +106,7 @@ def test_is_processed_returns_true_after_mark_downloaded(tmp_path: Path) -> None
 
 
 def test_is_processed_uses_parameterised_sql_no_injection(tmp_path: Path) -> None:
-    from sparkcli.state import is_processed
+    from necmesmailer.state import is_processed
 
     db = tmp_path / "state.db"
     init_db(db)
@@ -121,7 +121,7 @@ def test_is_processed_uses_parameterised_sql_no_injection(tmp_path: Path) -> Non
 
 
 def test_is_duplicate_pdf_returns_false_for_unknown_hash(tmp_path: Path) -> None:
-    from sparkcli.state import is_duplicate_pdf
+    from necmesmailer.state import is_duplicate_pdf
 
     db = tmp_path / "state.db"
     init_db(db)
@@ -129,7 +129,7 @@ def test_is_duplicate_pdf_returns_false_for_unknown_hash(tmp_path: Path) -> None
 
 
 def test_is_duplicate_pdf_returns_true_after_mark_downloaded(tmp_path: Path) -> None:
-    from sparkcli.state import is_duplicate_pdf, mark_downloaded
+    from necmesmailer.state import is_duplicate_pdf, mark_downloaded
 
     db = tmp_path / "state.db"
     init_db(db)
@@ -138,7 +138,7 @@ def test_is_duplicate_pdf_returns_true_after_mark_downloaded(tmp_path: Path) -> 
 
 
 def test_mark_downloaded_sets_status_downloaded(tmp_path: Path) -> None:
-    from sparkcli.state import mark_downloaded
+    from necmesmailer.state import mark_downloaded
 
     db = tmp_path / "state.db"
     init_db(db)
@@ -157,7 +157,7 @@ def test_mark_downloaded_sets_status_downloaded(tmp_path: Path) -> None:
 
 
 def test_mark_downloaded_is_idempotent_on_same_message_id(tmp_path: Path) -> None:
-    from sparkcli.state import mark_downloaded
+    from necmesmailer.state import mark_downloaded
 
     db = tmp_path / "state.db"
     init_db(db)
@@ -170,7 +170,7 @@ def test_mark_downloaded_is_idempotent_on_same_message_id(tmp_path: Path) -> Non
 
 
 def test_mark_downloaded_persists_mailbox_name(tmp_path: Path) -> None:
-    from sparkcli.state import mark_downloaded
+    from necmesmailer.state import mark_downloaded
 
     db = tmp_path / "state.db"
     init_db(db)
@@ -292,7 +292,7 @@ def test_init_db_phase5_idempotent_on_fresh_install(tmp_path: Path) -> None:
 
 
 def test_mark_pushed_pennylane_sets_three_columns(tmp_path: Path) -> None:
-    from sparkcli.state import mark_downloaded, mark_pushed_pennylane
+    from necmesmailer.state import mark_downloaded, mark_pushed_pennylane
 
     db = tmp_path / "state.db"
     init_db(db)
@@ -316,7 +316,7 @@ def test_mark_pushed_pennylane_sets_three_columns(tmp_path: Path) -> None:
 
 
 def test_mark_pushed_pennylane_raises_if_no_row(tmp_path: Path) -> None:
-    from sparkcli.state import mark_pushed_pennylane
+    from necmesmailer.state import mark_pushed_pennylane
 
     db = tmp_path / "state.db"
     init_db(db)
@@ -325,7 +325,7 @@ def test_mark_pushed_pennylane_raises_if_no_row(tmp_path: Path) -> None:
 
 
 def test_mark_pushed_pennylane_pending_sets_attachment_only(tmp_path: Path) -> None:
-    from sparkcli.state import mark_downloaded, mark_pushed_pennylane_pending
+    from necmesmailer.state import mark_downloaded, mark_pushed_pennylane_pending
 
     db = tmp_path / "state.db"
     init_db(db)
@@ -347,7 +347,7 @@ def test_mark_pushed_pennylane_pending_sets_attachment_only(tmp_path: Path) -> N
 
 
 def test_mark_pushed_pennylane_pending_truncates_error(tmp_path: Path) -> None:
-    from sparkcli.state import mark_downloaded, mark_pushed_pennylane_pending
+    from necmesmailer.state import mark_downloaded, mark_pushed_pennylane_pending
 
     db = tmp_path / "state.db"
     init_db(db)
@@ -367,7 +367,7 @@ def test_mark_pushed_pennylane_pending_truncates_error(tmp_path: Path) -> None:
 
 def test_mark_pushed_pennylane_pending_coalesces_attachment_id(tmp_path: Path) -> None:
     """COALESCE behavior: passing attachment_id=None on retry must preserve prior value."""
-    from sparkcli.state import mark_downloaded, mark_pushed_pennylane_pending
+    from necmesmailer.state import mark_downloaded, mark_pushed_pennylane_pending
 
     db = tmp_path / "state.db"
     init_db(db)
@@ -387,7 +387,7 @@ def test_mark_pushed_pennylane_pending_coalesces_attachment_id(tmp_path: Path) -
 
 def test_mark_pushed_pennylane_pending_does_not_bump_attempts(tmp_path: Path) -> None:
     """Partial step-1 success is not a failed retry — attempts stays constant."""
-    from sparkcli.state import mark_downloaded, mark_pushed_pennylane_pending
+    from necmesmailer.state import mark_downloaded, mark_pushed_pennylane_pending
 
     db = tmp_path / "state.db"
     init_db(db)
@@ -415,7 +415,7 @@ def test_mark_pushed_pennylane_pending_does_not_bump_attempts(tmp_path: Path) ->
 
 def test_is_pushed_pennylane_returns_true_for_same_message_id(tmp_path: Path) -> None:
     """D-06 case a: same message_id, pushed → True."""
-    from sparkcli.state import (
+    from necmesmailer.state import (
         is_pushed_pennylane,        mark_downloaded,        mark_pushed_pennylane,
     )
 
@@ -431,7 +431,7 @@ def test_is_pushed_pennylane_returns_true_for_same_sha_different_msg(
     tmp_path: Path,
 ) -> None:
     """D-06 case b (load-bearing): cross-mail dedup via pdf_sha256."""
-    from sparkcli.state import (
+    from necmesmailer.state import (
         is_pushed_pennylane,        mark_downloaded,        mark_pushed_pennylane,
     )
 
@@ -448,7 +448,7 @@ def test_is_pushed_pennylane_returns_true_for_same_sha_different_msg(
 
 
 def test_is_pushed_pennylane_returns_true_for_sha_only(tmp_path: Path) -> None:
-    from sparkcli.state import (
+    from necmesmailer.state import (
         is_pushed_pennylane,        mark_downloaded,        mark_pushed_pennylane,
     )
 
@@ -462,7 +462,7 @@ def test_is_pushed_pennylane_returns_true_for_sha_only(tmp_path: Path) -> None:
 
 
 def test_is_pushed_pennylane_returns_true_for_message_id_only(tmp_path: Path) -> None:
-    from sparkcli.state import (
+    from necmesmailer.state import (
         is_pushed_pennylane,        mark_downloaded,        mark_pushed_pennylane,
     )
 
@@ -476,7 +476,7 @@ def test_is_pushed_pennylane_returns_true_for_message_id_only(tmp_path: Path) ->
 
 def test_is_pushed_pennylane_returns_false_for_pending_row(tmp_path: Path) -> None:
     """A pending (partial step-1) row must NOT count as pushed."""
-    from sparkcli.state import (
+    from necmesmailer.state import (
         is_pushed_pennylane,        mark_downloaded,        mark_pushed_pennylane_pending,
     )
 
@@ -489,7 +489,7 @@ def test_is_pushed_pennylane_returns_false_for_pending_row(tmp_path: Path) -> No
 
 
 def test_is_pushed_pennylane_returns_false_for_unrelated_rows(tmp_path: Path) -> None:
-    from sparkcli.state import is_pushed_pennylane, mark_downloaded
+    from necmesmailer.state import is_pushed_pennylane, mark_downloaded
 
     db = tmp_path / "state.db"
     init_db(db)
@@ -499,7 +499,7 @@ def test_is_pushed_pennylane_returns_false_for_unrelated_rows(tmp_path: Path) ->
 
 
 def test_is_pushed_pennylane_raises_when_both_args_none(tmp_path: Path) -> None:
-    from sparkcli.state import is_pushed_pennylane
+    from necmesmailer.state import is_pushed_pennylane
 
     db = tmp_path / "state.db"
     init_db(db)
@@ -517,7 +517,7 @@ def test_phase5_sql_uses_placeholders() -> None:
     import pathlib
     import re
 
-    state_file = pathlib.Path(__file__).parent.parent / "src" / "sparkcli" / "state.py"
+    state_file = pathlib.Path(__file__).parent.parent / "src" / "necmesmailer" / "state.py"
     src = state_file.read_text()
 
     # Extract from first Phase 5 helper onward

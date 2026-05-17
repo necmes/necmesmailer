@@ -5,7 +5,7 @@ Built on prompt_toolkit for full control:
 - Smooth scrolling within viewport when items > viewport
 - Custom keybinds for r=refresh and q=quit
 
-Lighter than `sparkcli run` — no LLM classification, no PDF download.
+Lighter than `necmesmailer run` — no LLM classification, no PDF download.
 """
 
 from __future__ import annotations
@@ -54,10 +54,10 @@ from prompt_toolkit.layout.containers import (
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.styles import Style
 
-from sparkcli.config import MailboxConfig, SparkCliSettings
-from sparkcli.mail import EmailEnvelope, MailAdapterError
-from sparkcli.mail.himalaya import HimalayaAdapter
-from sparkcli.sink import NoopSinkAdapter, make_sink  # noqa: E402
+from necmesmailer.config import MailboxConfig, SparkCliSettings
+from necmesmailer.mail import EmailEnvelope, MailAdapterError
+from necmesmailer.mail.himalaya import HimalayaAdapter
+from necmesmailer.sink import NoopSinkAdapter, make_sink  # noqa: E402
 
 TriageAction = Literal["archive", "refresh", "quit"]
 
@@ -344,7 +344,7 @@ def _fetch_envelopes(
         return adapter.list_inbox_envelopes(mailbox)
     except MailAdapterError as exc:
         typer.secho(
-            f"sparkcli: fetch failed for '{mailbox.name}': {exc}",
+            f"necmesmailer: fetch failed for '{mailbox.name}': {exc}",
             fg=typer.colors.RED,
             err=True,
         )
@@ -689,7 +689,7 @@ def _make_push_current(
     ``message`` directly into the status bar.
     """
     # Lazy import to avoid circular dependency surfaces (state.py is heavy).
-    from sparkcli import state as _state
+    from necmesmailer import state as _state
 
     def _push_current(idx: int, is_bulk: bool) -> tuple[bool, str]:
         env = envelopes_by_idx[idx]
@@ -1511,7 +1511,7 @@ def triage_mailbox(
     Loops: fetch → show menu → action → repeat (refresh) OR exit.
 
     Args:
-        settings: full sparkcli config (used for adapter init).
+        settings: full necmesmailer config (used for adapter init).
         mailbox: which mailbox to triage.
         viewport_rows: override config's triage.viewport_rows.
         db_path: state.db path for Pennylane idempotence (D-06) + push persistence.
@@ -1559,7 +1559,7 @@ def _triage_mailbox_loop(
         envelopes = _fetch_envelopes(adapter, mailbox)
         if not envelopes:
             typer.secho(
-                f"sparkcli: INBOX [{mailbox.name}] is empty or unreachable.",
+                f"necmesmailer: INBOX [{mailbox.name}] is empty or unreachable.",
                 fg=typer.colors.YELLOW,
             )
             break
@@ -1686,12 +1686,12 @@ def _triage_mailbox_loop(
             continue
 
         if result.action == "quit":
-            typer.echo("sparkcli: triage aborted, no archive done.")
+            typer.echo("necmesmailer: triage aborted, no archive done.")
             break
 
         # archive
         if not result.selected:
-            typer.echo("sparkcli: nothing selected, nothing archived.")
+            typer.echo("necmesmailer: nothing selected, nothing archived.")
             break
 
         selected_envelopes = [envelopes[i] for i in result.selected]
@@ -1722,6 +1722,6 @@ def _triage_mailbox_loop(
                     typer.secho(f"  ✗ {label}  → {err}", fg=typer.colors.RED)
                     failed += 1
 
-        typer.echo(f"\nsparkcli: {success} archived, {failed} failed.")
+        typer.echo(f"\nnecmesmailer: {success} archived, {failed} failed.")
         if not typer.confirm("Re-fetch and continue?", default=False):
             break

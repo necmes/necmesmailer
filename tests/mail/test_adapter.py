@@ -10,9 +10,9 @@ from unittest.mock import patch
 
 import pytest
 
-from sparkcli.config import MailboxConfig, SparkCliSettings
-from sparkcli.mail import HimalayaAdapter, MailAdapterError
-from sparkcli.mail.types import EmailEnvelope
+from necmesmailer.config import MailboxConfig, SparkCliSettings
+from necmesmailer.mail import HimalayaAdapter, MailAdapterError
+from necmesmailer.mail.types import EmailEnvelope
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 
@@ -66,7 +66,7 @@ def test_list_inbox_envelopes_builds_correct_argv(
     mailbox: MailboxConfig,
 ) -> None:
     fixture_json = _fixture_json("envelope_list_sample.json")
-    with patch("sparkcli.mail.himalaya.subprocess.run") as mock_run:
+    with patch("necmesmailer.mail.himalaya.subprocess.run") as mock_run:
         mock_run.return_value = _completed(stdout=fixture_json)
         adapter.list_inbox_envelopes(mailbox)
     args, kwargs = mock_run.call_args
@@ -93,7 +93,7 @@ def test_list_inbox_envelopes_uses_capture_output_text_timeout_no_shell(
     mailbox: MailboxConfig,
 ) -> None:
     fixture_json = _fixture_json("envelope_list_sample.json")
-    with patch("sparkcli.mail.himalaya.subprocess.run") as mock_run:
+    with patch("necmesmailer.mail.himalaya.subprocess.run") as mock_run:
         mock_run.return_value = _completed(stdout=fixture_json)
         adapter.list_inbox_envelopes(mailbox)
     _, kwargs = mock_run.call_args
@@ -114,7 +114,7 @@ def test_list_inbox_envelopes_parses_fixture(
     mailbox: MailboxConfig,
 ) -> None:
     fixture_json = _fixture_json("envelope_list_sample.json")
-    with patch("sparkcli.mail.himalaya.subprocess.run") as mock_run:
+    with patch("necmesmailer.mail.himalaya.subprocess.run") as mock_run:
         mock_run.return_value = _completed(stdout=fixture_json)
         result = adapter.list_inbox_envelopes(mailbox)
     # Both fixture entries are returned (Himalaya `has_attachment` is unreliable on Gmail
@@ -143,7 +143,7 @@ def test_list_inbox_envelopes_does_not_filter_has_attachment(
     # Fixture has 2 entries: 1 true, 1 false
     assert len(fixture_data) == 2
     fixture_json = json.dumps(fixture_data)
-    with patch("sparkcli.mail.himalaya.subprocess.run") as mock_run:
+    with patch("necmesmailer.mail.himalaya.subprocess.run") as mock_run:
         mock_run.return_value = _completed(stdout=fixture_json)
         result = adapter.list_inbox_envelopes(mailbox)
     # Both pass through — filtering deferred to download stage
@@ -154,7 +154,7 @@ def test_list_inbox_envelopes_handles_empty_array(
     adapter: HimalayaAdapter,
     mailbox: MailboxConfig,
 ) -> None:
-    with patch("sparkcli.mail.himalaya.subprocess.run") as mock_run:
+    with patch("necmesmailer.mail.himalaya.subprocess.run") as mock_run:
         mock_run.return_value = _completed(stdout="[]")
         result = adapter.list_inbox_envelopes(mailbox)
     assert result == []
@@ -169,7 +169,7 @@ def test_list_inbox_envelopes_raises_on_nonzero_returncode(
     adapter: HimalayaAdapter,
     mailbox: MailboxConfig,
 ) -> None:
-    with patch("sparkcli.mail.himalaya.subprocess.run") as mock_run:
+    with patch("necmesmailer.mail.himalaya.subprocess.run") as mock_run:
         mock_run.return_value = _completed(
             stdout="", stderr="auth failed", returncode=2
         )
@@ -186,7 +186,7 @@ def test_list_inbox_envelopes_raises_on_invalid_json(
     adapter: HimalayaAdapter,
     mailbox: MailboxConfig,
 ) -> None:
-    with patch("sparkcli.mail.himalaya.subprocess.run") as mock_run:
+    with patch("necmesmailer.mail.himalaya.subprocess.run") as mock_run:
         mock_run.return_value = _completed(stdout="not json")
         with pytest.raises(MailAdapterError) as exc_info:
             adapter.list_inbox_envelopes(mailbox)
@@ -198,7 +198,7 @@ def test_list_inbox_envelopes_raises_on_filenotfound(
     adapter: HimalayaAdapter,
     mailbox: MailboxConfig,
 ) -> None:
-    with patch("sparkcli.mail.himalaya.subprocess.run") as mock_run:
+    with patch("necmesmailer.mail.himalaya.subprocess.run") as mock_run:
         mock_run.side_effect = FileNotFoundError("No such file")
         with pytest.raises(MailAdapterError) as exc_info:
             adapter.list_inbox_envelopes(mailbox)
@@ -209,7 +209,7 @@ def test_list_inbox_envelopes_raises_on_timeout(
     adapter: HimalayaAdapter,
     mailbox: MailboxConfig,
 ) -> None:
-    with patch("sparkcli.mail.himalaya.subprocess.run") as mock_run:
+    with patch("necmesmailer.mail.himalaya.subprocess.run") as mock_run:
         mock_run.side_effect = subprocess.TimeoutExpired(cmd=["himalaya"], timeout=30)
         with pytest.raises(MailAdapterError) as exc_info:
             adapter.list_inbox_envelopes(mailbox)
@@ -236,7 +236,7 @@ def test_download_attachments_creates_dest_dir(
         sender_email="from@x.com",
         received_at=datetime.now(tz=timezone.utc),
     )
-    with patch("sparkcli.mail.himalaya.subprocess.run") as mock_run:
+    with patch("necmesmailer.mail.himalaya.subprocess.run") as mock_run:
         mock_run.return_value = _completed()
         adapter.download_attachments(envelope, dest)
     assert dest.exists() and dest.is_dir()
@@ -256,7 +256,7 @@ def test_download_attachments_builds_correct_argv(
         sender_email="from@x.com",
         received_at=datetime.now(tz=timezone.utc),
     )
-    with patch("sparkcli.mail.himalaya.subprocess.run") as mock_run:
+    with patch("necmesmailer.mail.himalaya.subprocess.run") as mock_run:
         mock_run.return_value = _completed()
         adapter.download_attachments(envelope, dest)
     args, _ = mock_run.call_args
@@ -288,7 +288,7 @@ def test_download_attachments_returns_files_in_dest(
         sender_email="from@x.com",
         received_at=datetime.now(tz=timezone.utc),
     )
-    with patch("sparkcli.mail.himalaya.subprocess.run") as mock_run:
+    with patch("necmesmailer.mail.himalaya.subprocess.run") as mock_run:
         mock_run.return_value = _completed()
         # Simulate files written by himalaya
         dest.mkdir(parents=True, exist_ok=True)
@@ -314,7 +314,7 @@ def test_download_attachments_raises_on_nonzero_returncode(
         sender_email="from@x.com",
         received_at=datetime.now(tz=timezone.utc),
     )
-    with patch("sparkcli.mail.himalaya.subprocess.run") as mock_run:
+    with patch("necmesmailer.mail.himalaya.subprocess.run") as mock_run:
         mock_run.return_value = _completed(stdout="", stderr="not found", returncode=1)
         with pytest.raises(MailAdapterError) as exc_info:
             adapter.download_attachments(envelope, dest)
@@ -331,7 +331,7 @@ def test_health_check_calls_folder_list_on_success(
     mailbox: MailboxConfig,
 ) -> None:
     """health_check does NOT raise on success (returncode=0)."""
-    with patch("sparkcli.mail.himalaya.subprocess.run") as mock_run:
+    with patch("necmesmailer.mail.himalaya.subprocess.run") as mock_run:
         mock_run.return_value = _completed(stdout='["INBOX","Sent"]')
         adapter.health_check(mailbox)  # must not raise
     args, _ = mock_run.call_args
@@ -344,7 +344,7 @@ def test_health_check_raises_on_nonzero_returncode(
     adapter: HimalayaAdapter,
     mailbox: MailboxConfig,
 ) -> None:
-    with patch("sparkcli.mail.himalaya.subprocess.run") as mock_run:
+    with patch("necmesmailer.mail.himalaya.subprocess.run") as mock_run:
         mock_run.return_value = _completed(
             stdout="", stderr="connection refused", returncode=1
         )

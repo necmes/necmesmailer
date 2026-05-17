@@ -1,4 +1,4 @@
-"""Smoke tests for the sparkcli Typer skeleton — proves --help / --version / doctor / init-himalaya exit codes.
+"""Smoke tests for the necmesmailer Typer skeleton — proves --help / --version / doctor / init-himalaya exit codes.
 
 Tests for the old `run` (LLM auto pipeline) command were removed when that command
 was deleted in favor of the interactive TUI flow (renamed from `triage` to `run`).
@@ -12,9 +12,9 @@ from unittest.mock import patch
 
 from typer.testing import CliRunner
 
-from sparkcli import __version__
-from sparkcli.cli import app
-from sparkcli.doctor import DoctorCheck
+from necmesmailer import __version__
+from necmesmailer.cli import app
+from necmesmailer.doctor import DoctorCheck
 
 runner = CliRunner()
 
@@ -33,7 +33,7 @@ def test_help_exits_zero_and_lists_subcommands() -> None:
 def test_version_flag_prints_version_and_exits_zero() -> None:
     result = runner.invoke(app, ["--version"])
     assert result.exit_code == 0, result.output
-    assert result.stdout.strip() == f"sparkcli {__version__}"
+    assert result.stdout.strip() == f"necmesmailer {__version__}"
 
 
 def test_run_help_lists_mailbox_option() -> None:
@@ -47,7 +47,7 @@ def test_run_help_lists_mailbox_option() -> None:
 
 def test_doctor_no_config_exits_two_with_clean_error(tmp_path, monkeypatch) -> None:
     """Doctor exits 2 (config error) when no config file is found — no Python traceback."""
-    monkeypatch.setenv("SPARKCLI_CONFIG_PATH", str(tmp_path / "definitely-missing.toml"))
+    monkeypatch.setenv("NECMESMAILER_CONFIG_PATH", str(tmp_path / "definitely-missing.toml"))
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 2, result.output
     combined = (result.stdout or "") + (result.stderr or "")
@@ -99,8 +99,8 @@ def _one_fail(settings):
 
 
 def test_doctor_exits_zero_when_all_checks_pass(tmp_path, monkeypatch):
-    monkeypatch.setenv("SPARKCLI_STATE_DB_PATH", str(tmp_path / "state.db"))
-    with patch("sparkcli.cli.run_all_checks", side_effect=_all_pass):
+    monkeypatch.setenv("NECMESMAILER_STATE_DB_PATH", str(tmp_path / "state.db"))
+    with patch("necmesmailer.cli.run_all_checks", side_effect=_all_pass):
         result = runner.invoke(
             app, ["doctor", "--config", "tests/fixtures/sample_config.toml"]
         )
@@ -109,8 +109,8 @@ def test_doctor_exits_zero_when_all_checks_pass(tmp_path, monkeypatch):
 
 
 def test_doctor_exits_one_when_any_check_fails(tmp_path, monkeypatch):
-    monkeypatch.setenv("SPARKCLI_STATE_DB_PATH", str(tmp_path / "state.db"))
-    with patch("sparkcli.cli.run_all_checks", side_effect=_one_fail):
+    monkeypatch.setenv("NECMESMAILER_STATE_DB_PATH", str(tmp_path / "state.db"))
+    with patch("necmesmailer.cli.run_all_checks", side_effect=_one_fail):
         result = runner.invoke(
             app, ["doctor", "--config", "tests/fixtures/sample_config.toml"]
         )
@@ -143,8 +143,8 @@ def test_doctor_exits_two_on_invalid_config(tmp_path):
 
 def test_init_himalaya_writes_file(tmp_path, monkeypatch):
     target = tmp_path / "himalaya.toml"
-    monkeypatch.setenv("SPARKCLI_HIMALAYA_CONFIG_PATH", str(target))
-    monkeypatch.setenv("SPARKCLI_STATE_DB_PATH", str(tmp_path / "state.db"))
+    monkeypatch.setenv("NECMESMAILER_HIMALAYA_CONFIG_PATH", str(target))
+    monkeypatch.setenv("NECMESMAILER_STATE_DB_PATH", str(tmp_path / "state.db"))
     result = runner.invoke(
         app, ["init-himalaya", "--config", "tests/fixtures/sample_config.toml"]
     )
@@ -159,8 +159,8 @@ def test_init_himalaya_writes_file(tmp_path, monkeypatch):
 def test_init_himalaya_refuses_overwrite_without_force(tmp_path, monkeypatch):
     target = tmp_path / "himalaya.toml"
     target.write_text("existing content")
-    monkeypatch.setenv("SPARKCLI_HIMALAYA_CONFIG_PATH", str(target))
-    monkeypatch.setenv("SPARKCLI_STATE_DB_PATH", str(tmp_path / "state.db"))
+    monkeypatch.setenv("NECMESMAILER_HIMALAYA_CONFIG_PATH", str(target))
+    monkeypatch.setenv("NECMESMAILER_STATE_DB_PATH", str(tmp_path / "state.db"))
     result = runner.invoke(
         app, ["init-himalaya", "--config", "tests/fixtures/sample_config.toml"]
     )
@@ -173,8 +173,8 @@ def test_init_himalaya_refuses_overwrite_without_force(tmp_path, monkeypatch):
 def test_init_himalaya_overwrites_with_force(tmp_path, monkeypatch):
     target = tmp_path / "himalaya.toml"
     target.write_text("existing content")
-    monkeypatch.setenv("SPARKCLI_HIMALAYA_CONFIG_PATH", str(target))
-    monkeypatch.setenv("SPARKCLI_STATE_DB_PATH", str(tmp_path / "state.db"))
+    monkeypatch.setenv("NECMESMAILER_HIMALAYA_CONFIG_PATH", str(target))
+    monkeypatch.setenv("NECMESMAILER_STATE_DB_PATH", str(tmp_path / "state.db"))
     result = runner.invoke(
         app,
         ["init-himalaya", "--config", "tests/fixtures/sample_config.toml", "--force"],

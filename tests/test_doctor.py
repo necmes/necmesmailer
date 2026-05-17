@@ -1,4 +1,4 @@
-"""Unit tests for sparkcli.doctor — pre-flight checks with full mocking."""
+"""Unit tests for necmesmailer.doctor — pre-flight checks with full mocking."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 
-from sparkcli.config import load_settings
-from sparkcli.doctor import (
+from necmesmailer.config import load_settings
+from necmesmailer.doctor import (
     DoctorCheck,
     check_himalaya_config,
     check_himalaya_version,
@@ -200,23 +200,23 @@ def test_run_all_checks_returns_one_imap_per_mailbox():
 
     with (
         patch(
-            "sparkcli.doctor.check_himalaya_version",
+            "necmesmailer.doctor.check_himalaya_version",
             return_value=mock_checks[0],
         ),
         patch(
-            "sparkcli.doctor.check_himalaya_config",
+            "necmesmailer.doctor.check_himalaya_config",
             return_value=mock_checks[1],
         ),
         patch(
-            "sparkcli.doctor.check_ollama_running",
+            "necmesmailer.doctor.check_ollama_running",
             return_value=(mock_checks[2], None),
         ),
         patch(
-            "sparkcli.doctor.check_ollama_model",
+            "necmesmailer.doctor.check_ollama_model",
             side_effect=[mock_checks[3], mock_checks[4]],
         ),
         patch(
-            "sparkcli.doctor.check_imap_tls",
+            "necmesmailer.doctor.check_imap_tls",
             side_effect=[mock_checks[5], mock_checks[6]],
         ),
     ):
@@ -261,7 +261,7 @@ def test_render_report_marks_skip_with_tilde(capsys):
 
 def _pennylane_mailbox(token_source: str | None = "env"):
     """Build a MailboxConfig with the given Pennylane token source."""
-    from sparkcli.config import MailboxConfig
+    from necmesmailer.config import MailboxConfig
 
     return MailboxConfig(
         name="boite1",
@@ -272,14 +272,14 @@ def _pennylane_mailbox(token_source: str | None = "env"):
 
 
 def _pennylane_cfg(base_url: str = "https://app.pennylane.com/api/external/v2"):
-    from sparkcli.config import PennylaneConfig
+    from necmesmailer.config import PennylaneConfig
 
     return PennylaneConfig(base_url=base_url)
 
 
 def test_check_pennylane_skip_when_token_source_none(tmp_path):
     """D-12: mailbox without token source → silent skip."""
-    from sparkcli.doctor import check_pennylane
+    from necmesmailer.doctor import check_pennylane
 
     result = check_pennylane(_pennylane_mailbox(None), _pennylane_cfg())
     assert result.status == "skip"
@@ -288,23 +288,23 @@ def test_check_pennylane_skip_when_token_source_none(tmp_path):
 
 def test_check_pennylane_fail_when_token_missing(tmp_path, monkeypatch):
     """Source set but env var / keyring entry missing → status='fail' (NOT skip)."""
-    from sparkcli.doctor import check_pennylane
+    from necmesmailer.doctor import check_pennylane
 
-    monkeypatch.delenv("SPARKCLI_BOITE1_PENNYLANE_TOKEN", raising=False)
+    monkeypatch.delenv("NECMESMAILER_BOITE1_PENNYLANE_TOKEN", raising=False)
     result = check_pennylane(_pennylane_mailbox("env"), _pennylane_cfg())
     assert result.status == "fail"
     assert "token" in result.detail.lower()
-    # Hint nudges user to run sparkcli add
+    # Hint nudges user to run necmesmailer add
     assert result.hint is not None
-    assert "sparkcli add" in result.hint
+    assert "necmesmailer add" in result.hint
 
 
 def test_check_pennylane_pass_on_200(tmp_path, monkeypatch):
     """Healthy probe → status='pass', detail includes base_url + 'token valide'."""
-    from sparkcli.doctor import check_pennylane
+    from necmesmailer.doctor import check_pennylane
 
-    monkeypatch.setenv("SPARKCLI_BOITE1_PENNYLANE_TOKEN", "tk-valid")
-    with patch("sparkcli.doctor.PennylaneSinkAdapter.health_check", return_value=None):
+    monkeypatch.setenv("NECMESMAILER_BOITE1_PENNYLANE_TOKEN", "tk-valid")
+    with patch("necmesmailer.doctor.PennylaneSinkAdapter.health_check", return_value=None):
         result = check_pennylane(_pennylane_mailbox("env"), _pennylane_cfg())
     assert result.status == "pass"
     assert "app.pennylane.com" in result.detail
@@ -313,12 +313,12 @@ def test_check_pennylane_pass_on_200(tmp_path, monkeypatch):
 
 def test_check_pennylane_fail_on_401(tmp_path, monkeypatch):
     """401 → status='fail', detail mentions invalid token, hint nudges regeneration."""
-    from sparkcli.doctor import check_pennylane
-    from sparkcli.sink.adapter import SinkAuthError
+    from necmesmailer.doctor import check_pennylane
+    from necmesmailer.sink.adapter import SinkAuthError
 
-    monkeypatch.setenv("SPARKCLI_BOITE1_PENNYLANE_TOKEN", "tk-bad")
+    monkeypatch.setenv("NECMESMAILER_BOITE1_PENNYLANE_TOKEN", "tk-bad")
     with patch(
-        "sparkcli.doctor.PennylaneSinkAdapter.health_check",
+        "necmesmailer.doctor.PennylaneSinkAdapter.health_check",
         side_effect=SinkAuthError("token invalide", status=401),
     ):
         result = check_pennylane(_pennylane_mailbox("env"), _pennylane_cfg())
@@ -329,12 +329,12 @@ def test_check_pennylane_fail_on_401(tmp_path, monkeypatch):
 
 def test_check_pennylane_fail_on_403_mentions_essentiel(tmp_path, monkeypatch):
     """403 → status='fail', detail mentions plan Essentiel."""
-    from sparkcli.doctor import check_pennylane
-    from sparkcli.sink.adapter import SinkPermissionError
+    from necmesmailer.doctor import check_pennylane
+    from necmesmailer.sink.adapter import SinkPermissionError
 
-    monkeypatch.setenv("SPARKCLI_BOITE1_PENNYLANE_TOKEN", "tk")
+    monkeypatch.setenv("NECMESMAILER_BOITE1_PENNYLANE_TOKEN", "tk")
     with patch(
-        "sparkcli.doctor.PennylaneSinkAdapter.health_check",
+        "necmesmailer.doctor.PennylaneSinkAdapter.health_check",
         side_effect=SinkPermissionError("no plan", status=403),
     ):
         result = check_pennylane(_pennylane_mailbox("env"), _pennylane_cfg())
@@ -344,12 +344,12 @@ def test_check_pennylane_fail_on_403_mentions_essentiel(tmp_path, monkeypatch):
 
 def test_check_pennylane_fail_on_network_unreachable(tmp_path, monkeypatch):
     """Network error → status='fail', detail mentions injoignable/unreachable."""
-    from sparkcli.doctor import check_pennylane
-    from sparkcli.sink.adapter import SinkTransportError
+    from necmesmailer.doctor import check_pennylane
+    from necmesmailer.sink.adapter import SinkTransportError
 
-    monkeypatch.setenv("SPARKCLI_BOITE1_PENNYLANE_TOKEN", "tk")
+    monkeypatch.setenv("NECMESMAILER_BOITE1_PENNYLANE_TOKEN", "tk")
     with patch(
-        "sparkcli.doctor.PennylaneSinkAdapter.health_check",
+        "necmesmailer.doctor.PennylaneSinkAdapter.health_check",
         side_effect=SinkTransportError("network down"),
     ):
         result = check_pennylane(_pennylane_mailbox("env"), _pennylane_cfg())
@@ -360,9 +360,9 @@ def test_check_pennylane_fail_on_network_unreachable(tmp_path, monkeypatch):
 
 def test_check_pennylane_fail_on_non_https_base_url(tmp_path, monkeypatch):
     """T-05-02-01 defense-in-depth: non-https base_url → status='fail' WITHOUT HTTP attempt."""
-    from sparkcli.doctor import check_pennylane
+    from necmesmailer.doctor import check_pennylane
 
-    monkeypatch.setenv("SPARKCLI_BOITE1_PENNYLANE_TOKEN", "tk")
+    monkeypatch.setenv("NECMESMAILER_BOITE1_PENNYLANE_TOKEN", "tk")
     # No patching of health_check — must short-circuit before instantiating adapter
     result = check_pennylane(
         _pennylane_mailbox("env"), _pennylane_cfg(base_url="http://insecure.example/v2")
@@ -375,15 +375,15 @@ def test_run_all_checks_includes_pennylane_for_configured_mailboxes(
     tmp_path, monkeypatch
 ):
     """run_all_checks includes EXACTLY one Pennylane DoctorCheck per opt-in mailbox (D-12)."""
-    from sparkcli.config import (
+    from necmesmailer.config import (
         MailboxConfig,
         OutputConfig,
         PennylaneConfig,
         SparkCliSettings,
     )
-    from sparkcli.doctor import run_all_checks
+    from necmesmailer.doctor import run_all_checks
 
-    monkeypatch.setenv("SPARKCLI_BOITE2_PENNYLANE_TOKEN", "tk-valid")
+    monkeypatch.setenv("NECMESMAILER_BOITE2_PENNYLANE_TOKEN", "tk-valid")
     settings = SparkCliSettings(
         mailboxes=[
             MailboxConfig(
@@ -413,18 +413,18 @@ def test_run_all_checks_includes_pennylane_for_configured_mailboxes(
     ]
     pennylane_check = DoctorCheck(name="Pennylane boite2", status="pass", detail="ok")
     with (
-        patch("sparkcli.doctor.check_himalaya_version", return_value=other[0]),
-        patch("sparkcli.doctor.check_himalaya_config", return_value=other[1]),
-        patch("sparkcli.doctor.check_ollama_running", return_value=(other[2], None)),
+        patch("necmesmailer.doctor.check_himalaya_version", return_value=other[0]),
+        patch("necmesmailer.doctor.check_himalaya_config", return_value=other[1]),
+        patch("necmesmailer.doctor.check_ollama_running", return_value=(other[2], None)),
         patch(
-            "sparkcli.doctor.check_ollama_model",
+            "necmesmailer.doctor.check_ollama_model",
             side_effect=[other[3], other[4]],
         ),
         patch(
-            "sparkcli.doctor.check_imap_tls",
+            "necmesmailer.doctor.check_imap_tls",
             side_effect=[other[5], other[6]],
         ),
-        patch("sparkcli.doctor.check_pennylane", return_value=pennylane_check),
+        patch("necmesmailer.doctor.check_pennylane", return_value=pennylane_check),
     ):
         results = run_all_checks(settings)
     pennylane_checks = [r for r in results if "Pennylane" in r.name]
@@ -436,13 +436,13 @@ def test_run_all_checks_no_pennylane_section_when_no_mailbox_configured(
     tmp_path,
 ):
     """All mailboxes opt-out → run_all_checks emits ZERO Pennylane DoctorChecks (D-12)."""
-    from sparkcli.config import (
+    from necmesmailer.config import (
         MailboxConfig,
         OutputConfig,
         PennylaneConfig,
         SparkCliSettings,
     )
-    from sparkcli.doctor import run_all_checks
+    from necmesmailer.doctor import run_all_checks
 
     settings = SparkCliSettings(
         mailboxes=[
@@ -472,15 +472,15 @@ def test_run_all_checks_no_pennylane_section_when_no_mailbox_configured(
         DoctorCheck(name="IMAP b2", status="pass", detail="ok"),
     ]
     with (
-        patch("sparkcli.doctor.check_himalaya_version", return_value=other[0]),
-        patch("sparkcli.doctor.check_himalaya_config", return_value=other[1]),
-        patch("sparkcli.doctor.check_ollama_running", return_value=(other[2], None)),
+        patch("necmesmailer.doctor.check_himalaya_version", return_value=other[0]),
+        patch("necmesmailer.doctor.check_himalaya_config", return_value=other[1]),
+        patch("necmesmailer.doctor.check_ollama_running", return_value=(other[2], None)),
         patch(
-            "sparkcli.doctor.check_ollama_model",
+            "necmesmailer.doctor.check_ollama_model",
             side_effect=[other[3], other[4]],
         ),
         patch(
-            "sparkcli.doctor.check_imap_tls",
+            "necmesmailer.doctor.check_imap_tls",
             side_effect=[other[5], other[6]],
         ),
     ):

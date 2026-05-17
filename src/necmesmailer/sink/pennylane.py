@@ -1,4 +1,4 @@
-"""sparkcli sink — PennylaneSinkAdapter (SINK-03, SINK-05, SINK-06, CFG-08).
+"""necmesmailer sink — PennylaneSinkAdapter (SINK-03, SINK-05, SINK-06, CFG-08).
 
 HTTP client for the Pennylane Company API v2 supplier-invoice import flow (D-15).
 Bound to ONE mailbox at construction (D-14). Token stays in a private attribute
@@ -34,7 +34,7 @@ from urllib.parse import quote
 import httpx
 from pydantic import BaseModel, ConfigDict
 
-from sparkcli.sink.adapter import (
+from necmesmailer.sink.adapter import (
     InvoiceSinkAdapter,
     InvoiceSinkError,
     SinkAuthError,
@@ -45,7 +45,7 @@ from sparkcli.sink.adapter import (
     SinkTransportError,
     SinkValidationError,
 )
-from sparkcli.sink.types import SinkPushResult
+from necmesmailer.sink.types import SinkPushResult
 
 # ---------------------------------------------------------------------------
 # Module-level constants (RESEARCH.md Pattern 2)

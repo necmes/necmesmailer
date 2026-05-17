@@ -9,10 +9,10 @@ from unittest.mock import patch
 
 import pytest
 
-from sparkcli.config import MailboxConfig, SparkCliSettings
-from sparkcli.mail import MailAdapterError
-from sparkcli.mail.himalaya import HimalayaAdapter
-from sparkcli.mail.types import EmailEnvelope
+from necmesmailer.config import MailboxConfig, SparkCliSettings
+from necmesmailer.mail import MailAdapterError
+from necmesmailer.mail.himalaya import HimalayaAdapter
+from necmesmailer.mail.types import EmailEnvelope
 
 
 def _make_settings(tmp_path: Path) -> SparkCliSettings:
@@ -42,7 +42,7 @@ def test_move_to_archive_builds_correct_argv(tmp_path: Path) -> None:
     """move_to_archive invokes: himalaya -c <cfg> -a <account> message move <id> <folder>."""
     adapter = HimalayaAdapter(_make_settings(tmp_path))
     env = _make_envelope()
-    with patch("sparkcli.mail.himalaya.subprocess.run", return_value=_ok_completed()) as m:
+    with patch("necmesmailer.mail.himalaya.subprocess.run", return_value=_ok_completed()) as m:
         adapter.move_to_archive(env, "[Gmail]/All Mail")
     called_cmd = m.call_args.args[0]
     assert called_cmd[0] == "himalaya"
@@ -54,7 +54,7 @@ def test_move_to_archive_uses_folder_parameter(tmp_path: Path) -> None:
     """Non-default folder string flows through to the subprocess argv."""
     adapter = HimalayaAdapter(_make_settings(tmp_path))
     env = _make_envelope()
-    with patch("sparkcli.mail.himalaya.subprocess.run", return_value=_ok_completed()) as m:
+    with patch("necmesmailer.mail.himalaya.subprocess.run", return_value=_ok_completed()) as m:
         adapter.move_to_archive(env, "[Gmail]/Tous les messages")
     # Folder is now second-to-last (before id) per Himalaya 1.2.0 `move <TARGET> <ID>` order
     assert m.call_args.args[0][-2] == "[Gmail]/Tous les messages"
@@ -64,7 +64,7 @@ def test_move_to_archive_raises_on_nonzero(tmp_path: Path) -> None:
     """Non-zero exit code raises MailAdapterError carrying stderr."""
     adapter = HimalayaAdapter(_make_settings(tmp_path))
     with patch(
-        "sparkcli.mail.himalaya.subprocess.run",
+        "necmesmailer.mail.himalaya.subprocess.run",
         return_value=subprocess.CompletedProcess(
             args=[], returncode=1, stdout="", stderr="folder not found"
         ),
@@ -78,7 +78,7 @@ def test_move_to_archive_timeout_raises(tmp_path: Path) -> None:
     """TimeoutExpired is wrapped into MailAdapterError."""
     adapter = HimalayaAdapter(_make_settings(tmp_path))
     with patch(
-        "sparkcli.mail.himalaya.subprocess.run",
+        "necmesmailer.mail.himalaya.subprocess.run",
         side_effect=subprocess.TimeoutExpired(cmd="himalaya", timeout=30),
     ):
         with pytest.raises(MailAdapterError) as ei:
@@ -95,7 +95,7 @@ def test_move_to_archive_no_shell_true() -> None:
     """
     import ast
 
-    himalaya_file = Path(__file__).parent.parent / "src" / "sparkcli" / "mail" / "himalaya.py"
+    himalaya_file = Path(__file__).parent.parent / "src" / "necmesmailer" / "mail" / "himalaya.py"
     content = himalaya_file.read_text()
 
     # Parse AST and look for subprocess.run(... shell=True ...) calls

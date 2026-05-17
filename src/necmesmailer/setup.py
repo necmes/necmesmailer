@@ -1,6 +1,6 @@
-"""sparkcli setup helpers — init_config() and add_mailbox().
+"""necmesmailer setup helpers — init_config() and add_mailbox().
 
-Implements the logic for `sparkcli init` and `sparkcli add` commands.
+Implements the logic for `necmesmailer init` and `necmesmailer add` commands.
 No shell=True anywhere: subprocess calls use list argv only.
 """
 
@@ -16,15 +16,15 @@ from typing import Literal
 
 import tomli_w
 
-from sparkcli.himalaya_config import write_himalaya_config
+from necmesmailer.himalaya_config import write_himalaya_config
 
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
 
-_DEFAULT_CONFIG_PATH = Path("~/.config/sparkcli/config.toml")
-_DEFAULT_STATE_DIR = Path("~/.sparkcli")
+_DEFAULT_CONFIG_PATH = Path("~/.config/necmesmailer/config.toml")
+_DEFAULT_STATE_DIR = Path("~/.necmesmailer")
 _NAME_RE = re.compile(r"^[a-z0-9_-]+$")
 
 # ---------------------------------------------------------------------------
@@ -44,7 +44,7 @@ _STARTER_CONFIG: dict = {
         "root": "~/Downloads",
         "subdir_template": "{mailbox_name}/{year}",
     },
-    "state_db_path": "~/.sparkcli/state.db",
+    "state_db_path": "~/.necmesmailer/state.db",
     # himalaya_config_path is set dynamically below relative to config dir
 }
 
@@ -61,7 +61,7 @@ def init_config(config_path: Path, *, force: bool = False) -> Path:
     1. mkdir parent directory (parents=True, exist_ok=True)
     2. If file exists and not force → raise FileExistsError
     3. Write starter config (empty mailboxes, default [llm], [output], paths)
-    4. Create ~/.sparkcli/ state dir
+    4. Create ~/.necmesmailer/ state dir
 
     Returns the resolved config path.
     """
@@ -96,7 +96,7 @@ def init_config(config_path: Path, *, force: bool = False) -> Path:
             "root": "~/Downloads",
             "subdir_template": "{mailbox_name}/{year}",
         },
-        "state_db_path": "~/.sparkcli/state.db",
+        "state_db_path": "~/.necmesmailer/state.db",
         "himalaya_config_path": himalaya_rel,
     }
 
@@ -105,12 +105,12 @@ def init_config(config_path: Path, *, force: bool = False) -> Path:
     # sections with tomli_w and add a placeholder comment for the mailboxes section.
     cfg_without_mailboxes = {k: v for k, v in cfg.items() if k != "mailboxes"}
     body = tomli_w.dumps(cfg_without_mailboxes)
-    header = "# sparkcli config — managed by `sparkcli init` / `sparkcli add`\n\n"
-    mailboxes_comment = "# Add mailboxes with: sparkcli add\n# [[mailboxes]] blocks will appear here\n\n"
+    header = "# necmesmailer config — managed by `necmesmailer init` / `necmesmailer add`\n\n"
+    mailboxes_comment = "# Add mailboxes with: necmesmailer add\n# [[mailboxes]] blocks will appear here\n\n"
     resolved.write_text(header + mailboxes_comment + body, encoding="utf-8")
 
     # Create state dir
-    state_dir = Path("~/.sparkcli").expanduser()
+    state_dir = Path("~/.necmesmailer").expanduser()
     state_dir.mkdir(parents=True, exist_ok=True)
 
     return resolved
@@ -148,8 +148,8 @@ def _store_keyring(service: str, account: str, secret: str) -> None:
 
     Args:
         service: Keychain service id (the ``-s`` flag value). Examples:
-            ``"sparkcli-boite1"`` (app-password legacy) /
-            ``"sparkcli"`` (Pennylane token; account encodes mailbox).
+            ``"necmesmailer-boite1"`` (app-password legacy) /
+            ``"necmesmailer"`` (Pennylane token; account encodes mailbox).
         account: Keychain account id (the ``-a`` flag value). Examples:
             email address (app-password) / ``"pennylane:<mailbox>:api-token"``.
         secret: Secret value to store.
@@ -178,12 +178,12 @@ def _store_keyring(service: str, account: str, secret: str) -> None:
 def _store_env(config_path: Path, var_name: str, secret: str) -> None:
     """Append ``var_name=secret`` to ``<config_dir>/.env`` and chmod 0o600.
 
-    Generic helper — both app-password (``SPARKCLI_<NAME>_APP_PASSWORD``) and
-    Pennylane-token (``SPARKCLI_<NAME>_PENNYLANE_TOKEN``) call sites use it.
+    Generic helper — both app-password (``NECMESMAILER_<NAME>_APP_PASSWORD``) and
+    Pennylane-token (``NECMESMAILER_<NAME>_PENNYLANE_TOKEN``) call sites use it.
 
     Args:
         config_path: Path to ``config.toml`` (used to derive the .env directory).
-        var_name: Environment variable name (e.g. ``"SPARKCLI_BOITE1_PENNYLANE_TOKEN"``).
+        var_name: Environment variable name (e.g. ``"NECMESMAILER_BOITE1_PENNYLANE_TOKEN"``).
         secret: Value to assign (raw string — caller is responsible for stripping
             whitespace if the source format allows it).
     """
@@ -350,7 +350,7 @@ def add_mailbox(
     resolved = config_path.expanduser()
     if not resolved.exists():
         raise FileNotFoundError(
-            f"No config found at {resolved}. Run `sparkcli init` first."
+            f"No config found at {resolved}. Run `necmesmailer init` first."
         )
 
     # Validate inputs
@@ -364,11 +364,11 @@ def add_mailbox(
         raise ValueError(f"Mailbox '{name}' already exists. Use a different name.")
 
     # Store secret. App-password keyring service is namespaced per-mailbox
-    # (legacy: ``sparkcli-<name>``); the env-var name is upper-cased.
+    # (legacy: ``necmesmailer-<name>``); the env-var name is upper-cased.
     if password_source == "keyring":
-        _store_keyring(f"sparkcli-{name}", email, clean_password)
+        _store_keyring(f"necmesmailer-{name}", email, clean_password)
     else:  # env
-        _store_env(resolved, f"SPARKCLI_{name.upper()}_APP_PASSWORD", clean_password)
+        _store_env(resolved, f"NECMESMAILER_{name.upper()}_APP_PASSWORD", clean_password)
 
     # Build mailbox dict
     archive_folder = (
@@ -389,7 +389,7 @@ def add_mailbox(
 
     # Reload settings to regenerate himalaya config
     # Use load_settings to get a valid SparkCliSettings instance
-    from sparkcli.config import load_settings
+    from necmesmailer.config import load_settings
 
     settings = load_settings(resolved)
     write_himalaya_config(settings)
@@ -435,8 +435,8 @@ def add_pennylane_to_mailbox(
     The token itself is NEVER persisted to TOML — only the
     ``pennylane_token_source`` literal. Token storage backends per D-10:
 
-      env:     ``SPARKCLI_<NAME_UPPER>_PENNYLANE_TOKEN`` in ``<dir>/.env``
-      keyring: service=``sparkcli``, account=``pennylane:<name>:api-token``
+      env:     ``NECMESMAILER_<NAME_UPPER>_PENNYLANE_TOKEN`` in ``<dir>/.env``
+      keyring: service=``necmesmailer``, account=``pennylane:<name>:api-token``
 
     The TOML rewrite uses ``tomllib.loads`` + ``tomli_w.dumps`` + atomic
     ``os.replace`` (T-05-02-05). Header comments are lost — acceptable per
@@ -451,7 +451,7 @@ def add_pennylane_to_mailbox(
     resolved = config_path.expanduser()
     if not resolved.exists():
         raise FileNotFoundError(
-            f"No config found at {resolved}. Run `sparkcli init` first."
+            f"No config found at {resolved}. Run `necmesmailer init` first."
         )
     # T-05-02-05 — validate-then-side-effect ordering.
     _validate_name(name)
@@ -468,9 +468,9 @@ def add_pennylane_to_mailbox(
     # Store the token FIRST so a TOML rewrite failure doesn't leave a dangling
     # `pennylane_token_source` pointing at a missing secret.
     if token_source == "keyring":
-        _store_keyring("sparkcli", f"pennylane:{name}:api-token", token)
+        _store_keyring("necmesmailer", f"pennylane:{name}:api-token", token)
     else:  # env
-        _store_env(resolved, f"SPARKCLI_{name.upper()}_PENNYLANE_TOKEN", token)
+        _store_env(resolved, f"NECMESMAILER_{name.upper()}_PENNYLANE_TOKEN", token)
 
     # Mutate the target mailbox dict, then re-serialize the whole document.
     mailboxes[target_idx]["pennylane_token_source"] = token_source

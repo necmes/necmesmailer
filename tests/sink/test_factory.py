@@ -1,10 +1,10 @@
-"""Tests for sparkcli.sink.factory — make_sink dispatch.
+"""Tests for necmesmailer.sink.factory — make_sink dispatch.
 
 Covers:
 - mailbox.pennylane_token_source is None → NoopSinkAdapter
 - env source + env var set → PennylaneSinkAdapter (skipped if Plan 05-02 not yet impl)
 - keyring source + keyring mocked → PennylaneSinkAdapter (skipped if Plan 05-02 not yet impl)
-- source set, token resolves to None → ConfigError mentioning sparkcli add command
+- source set, token resolves to None → ConfigError mentioning necmesmailer add command
 - ConfigError message NEVER contains a token value (T-05-01-01 regression)
 - All return values isinstance(InvoiceSinkAdapter)
 """
@@ -15,10 +15,10 @@ from unittest.mock import patch
 
 import pytest
 
-from sparkcli.config import ConfigError, MailboxConfig, PennylaneConfig
-from sparkcli.sink.adapter import InvoiceSinkAdapter
-from sparkcli.sink.factory import make_sink
-from sparkcli.sink.noop import NoopSinkAdapter
+from necmesmailer.config import ConfigError, MailboxConfig, PennylaneConfig
+from necmesmailer.sink.adapter import InvoiceSinkAdapter
+from necmesmailer.sink.factory import make_sink
+from necmesmailer.sink.noop import NoopSinkAdapter
 
 
 def _mailbox(token_source: str | None) -> MailboxConfig:
@@ -40,10 +40,10 @@ class TestMakeSink:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         try:
-            from sparkcli.sink.pennylane import PennylaneSinkAdapter  # noqa: F401
+            from necmesmailer.sink.pennylane import PennylaneSinkAdapter  # noqa: F401
         except ImportError:
             pytest.skip("PennylaneSinkAdapter ships in Plan 05-02")
-        monkeypatch.setenv("SPARKCLI_BOITE1_PENNYLANE_TOKEN", "tk-xyz")
+        monkeypatch.setenv("NECMESMAILER_BOITE1_PENNYLANE_TOKEN", "tk-xyz")
         sink = make_sink(_mailbox("env"), PennylaneConfig())
         assert isinstance(sink, InvoiceSinkAdapter)
         assert type(sink).__name__ == "PennylaneSinkAdapter"
@@ -52,23 +52,23 @@ class TestMakeSink:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         try:
-            from sparkcli.sink.pennylane import PennylaneSinkAdapter  # noqa: F401
+            from necmesmailer.sink.pennylane import PennylaneSinkAdapter  # noqa: F401
         except ImportError:
             pytest.skip("PennylaneSinkAdapter ships in Plan 05-02")
         with patch(
-            "sparkcli.config.keyring.get_password", return_value="tk-keyring"
+            "necmesmailer.config.keyring.get_password", return_value="tk-keyring"
         ) as mock_kp:
             sink = make_sink(_mailbox("keyring"), PennylaneConfig())
         assert isinstance(sink, InvoiceSinkAdapter)
         assert type(sink).__name__ == "PennylaneSinkAdapter"
-        mock_kp.assert_called_once_with("sparkcli", "pennylane:boite1:api-token")
+        mock_kp.assert_called_once_with("necmesmailer", "pennylane:boite1:api-token")
 
     def test_source_set_but_token_missing_raises_config_error(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.delenv("SPARKCLI_BOITE1_PENNYLANE_TOKEN", raising=False)
+        monkeypatch.delenv("NECMESMAILER_BOITE1_PENNYLANE_TOKEN", raising=False)
         with pytest.raises(
-            ConfigError, match=r"pennylane_token_source.*token is unset.*sparkcli add"
+            ConfigError, match=r"pennylane_token_source.*token is unset.*necmesmailer add"
         ):
             make_sink(_mailbox("env"), PennylaneConfig())
 
@@ -83,13 +83,13 @@ class TestMakeSink:
         is not leaked into the rewrapped error.
         """
         secret_token = "tk-super-secret-leak-12345"
-        monkeypatch.setenv("SPARKCLI_BOITE1_PENNYLANE_TOKEN", secret_token)
+        monkeypatch.setenv("NECMESMAILER_BOITE1_PENNYLANE_TOKEN", secret_token)
 
         def _raise_after_resolution() -> type:
             raise ConfigError("downstream blew up — should not leak token")
 
         monkeypatch.setattr(
-            "sparkcli.sink.factory._resolve_pennylane_adapter",
+            "necmesmailer.sink.factory._resolve_pennylane_adapter",
             _raise_after_resolution,
         )
         with pytest.raises(ConfigError) as exc_info:
@@ -100,7 +100,7 @@ class TestMakeSink:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """ConfigError message references mailbox name + token-source LITERAL only."""
-        monkeypatch.delenv("SPARKCLI_BOITE1_PENNYLANE_TOKEN", raising=False)
+        monkeypatch.delenv("NECMESMAILER_BOITE1_PENNYLANE_TOKEN", raising=False)
         with pytest.raises(ConfigError) as exc_info:
             make_sink(_mailbox("env"), PennylaneConfig())
         msg = str(exc_info.value)

@@ -1,4 +1,4 @@
-"""Tests for sparkcli triage TUI — Plan 05-03 Pennylane `p` keybind integration.
+"""Tests for necmesmailer triage TUI — Plan 05-03 Pennylane `p` keybind integration.
 
 Tests focus on what CAN be unit-tested in isolation:
 - `_format_envelope` (pure function) for the `pushed=True` rendering branch (D-18).
@@ -22,19 +22,19 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from sparkcli.config import (
+from necmesmailer.config import (
     MailboxConfig,
     OutputConfig,
     PennylaneConfig,
     SparkCliSettings,
     TriageConfig,
 )
-from sparkcli.mail.types import EmailEnvelope
-from sparkcli.sink import (
+from necmesmailer.mail.types import EmailEnvelope
+from necmesmailer.sink import (
     NoopSinkAdapter,
     SinkPushResult,
 )
-from sparkcli.triage import (
+from necmesmailer.triage import (
     PUSH_WORKERS_CAP,
     PUSH_WORKERS_FALLBACK,
     _build_dl_filename,
@@ -550,7 +550,7 @@ class TestHandleEKeypressBulkPartialFailure:
 
     def test_bulk_archive_one_exception_isolated(self):
         """T-05.1-01-02 — one row raising MailAdapterError does NOT abort pool."""
-        from sparkcli.mail import MailAdapterError
+        from necmesmailer.mail import MailAdapterError
 
         def on_act(idx: int) -> bool:
             if idx == 1:
@@ -799,7 +799,7 @@ class TestHandleDKeypressBulkExceptionIsolation:
     """T-05.1-01-02 — one row raising does NOT abort the pool."""
 
     def test_bulk_dl_one_row_raises_does_not_abort_pool(self):
-        from sparkcli.mail import MailAdapterError
+        from necmesmailer.mail import MailAdapterError
 
         def dl_side(idx: int, full: bool):
             if idx == 1:
@@ -836,7 +836,7 @@ def _seed_classified_row(
     equivalent at the row-shape level for Pennylane push purposes — the Phase 5
     helpers only need a row to UPDATE, not its classification fields.
     """
-    from sparkcli.state import init_db, mark_downloaded
+    from necmesmailer.state import init_db, mark_downloaded
 
     init_db(db_path)
     mark_downloaded(
@@ -868,7 +868,7 @@ class TestPushCurrentClosureNonPdfGuard:
 
         # Override _build_dl_filename to return .docx so the resolved path is non-PDF.
         with patch(
-            "sparkcli.triage._build_dl_filename",
+            "necmesmailer.triage._build_dl_filename",
             return_value="2026-05-15 Acme SAS.docx",
         ):
             push_current = _make_push_current(
@@ -935,7 +935,7 @@ class TestPushCurrentClosureIdempotenceDedup:
     def test_dedup_hit_skips_sink_call(self, tmp_path: Path):
         """Seed a row already marked as pushed → _push_current returns (True, 'déjà envoyé')
         and sink.push is NOT invoked."""
-        from sparkcli.state import mark_pushed_pennylane
+        from necmesmailer.state import mark_pushed_pennylane
 
         db_path = tmp_path / "state.db"
         _seed_classified_row(db_path)
@@ -968,7 +968,7 @@ class TestPushCurrentClosureSuccessPersistence:
     """Push success → state.mark_pushed_pennylane is called with correct args."""
 
     def test_marks_pushed_on_success(self, tmp_path: Path):
-        from sparkcli.state import is_pushed_pennylane
+        from necmesmailer.state import is_pushed_pennylane
 
         db_path = tmp_path / "state.db"
         _seed_classified_row(db_path)
@@ -1161,9 +1161,9 @@ class TestTriageMailboxSinkLifecycle:
         sink_mock = MagicMock(spec=NoopSinkAdapter)
         with (
             patch(
-                "sparkcli.triage.make_sink", return_value=sink_mock
+                "necmesmailer.triage.make_sink", return_value=sink_mock
             ) as make_sink_mock,
-            patch("sparkcli.triage.HimalayaAdapter") as himalaya_mock,
+            patch("necmesmailer.triage.HimalayaAdapter") as himalaya_mock,
         ):
             himalaya_mock.return_value.list_inbox_envelopes.return_value = []  # empty INBOX
             triage_mailbox(settings, mailbox, db_path=settings.state_db_path)
@@ -1175,8 +1175,8 @@ class TestTriageMailboxSinkLifecycle:
         settings, mailbox = _settings_with_mailbox(tmp_path)
         sink_mock = MagicMock(spec=NoopSinkAdapter)
         with (
-            patch("sparkcli.triage.make_sink", return_value=sink_mock),
-            patch("sparkcli.triage.HimalayaAdapter") as himalaya_mock,
+            patch("necmesmailer.triage.make_sink", return_value=sink_mock),
+            patch("necmesmailer.triage.HimalayaAdapter") as himalaya_mock,
         ):
             himalaya_mock.return_value.list_inbox_envelopes.return_value = []
             triage_mailbox(settings, mailbox, db_path=settings.state_db_path)
@@ -1188,8 +1188,8 @@ class TestTriageMailboxSinkLifecycle:
         settings, mailbox = _settings_with_mailbox(tmp_path)
         sink_mock = MagicMock(spec=NoopSinkAdapter)
         with (
-            patch("sparkcli.triage.make_sink", return_value=sink_mock),
-            patch("sparkcli.triage.HimalayaAdapter") as himalaya_mock,
+            patch("necmesmailer.triage.make_sink", return_value=sink_mock),
+            patch("necmesmailer.triage.HimalayaAdapter") as himalaya_mock,
         ):
             himalaya_mock.return_value.list_inbox_envelopes.side_effect = RuntimeError(
                 "boom"

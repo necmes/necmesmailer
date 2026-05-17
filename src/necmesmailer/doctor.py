@@ -1,4 +1,4 @@
-"""sparkcli doctor — pre-flight checks.
+"""necmesmailer doctor — pre-flight checks.
 
 Each check returns DoctorCheck; run_all_checks orchestrates all five.
 """
@@ -17,19 +17,19 @@ from typing import Literal
 
 import typer
 
-from sparkcli.config import (
+from necmesmailer.config import (
     MailboxConfig,
     PennylaneConfig,
     SparkCliSettings,
     get_mailbox_pennylane_token,
 )
-from sparkcli.sink.adapter import (
+from necmesmailer.sink.adapter import (
     SinkAuthError,
     SinkPermissionError,
     SinkTransportError,
     SinkValidationError,
 )
-from sparkcli.sink.pennylane import PennylaneSinkAdapter
+from necmesmailer.sink.pennylane import PennylaneSinkAdapter
 
 CheckStatus = Literal["pass", "fail", "skip"]
 
@@ -83,7 +83,7 @@ def check_himalaya_version() -> DoctorCheck:
 
 
 def check_himalaya_config(config_path: Path) -> DoctorCheck:
-    """Check that the sparkcli himalaya.toml is present and parses correctly.
+    """Check that the necmesmailer himalaya.toml is present and parses correctly.
 
     Strategy A: run ``himalaya account list --output json`` with a 10s timeout.
     If the config file does not exist, skip (not an error — user runs init-himalaya first).
@@ -94,7 +94,7 @@ def check_himalaya_config(config_path: Path) -> DoctorCheck:
             name="Himalaya config",
             status="skip",
             detail=f"{config_path} does not exist",
-            hint=f"run: sparkcli init-himalaya  (generates {config_path} from config.toml)",
+            hint=f"run: necmesmailer init-himalaya  (generates {config_path} from config.toml)",
         )
     try:
         result = subprocess.run(
@@ -243,7 +243,7 @@ def check_pennylane(
       - ``status="skip"`` when ``mailbox.pennylane_token_source is None``
         (D-12 opt-in silent skip — Pennylane is opt-in per mailbox).
       - ``status="fail"`` when ``token_source`` is set but the token resolves
-        to ``None`` (user must run ``sparkcli add <mailbox>`` again).
+        to ``None`` (user must run ``necmesmailer add <mailbox>`` again).
       - ``status="fail"`` when ``pennylane_cfg.base_url`` is not HTTPS
         (T-05-02-01 defense-in-depth — refuse to make the request).
       - ``status="pass"`` on 200.
@@ -258,7 +258,7 @@ def check_pennylane(
         return DoctorCheck(
             name=name,
             status="skip",
-            detail="non configuré (utiliser : sparkcli add)",
+            detail="non configuré (utiliser : necmesmailer add)",
         )
     # 2. Token missing
     token = get_mailbox_pennylane_token(mailbox)
@@ -267,7 +267,7 @@ def check_pennylane(
             name=name,
             status="fail",
             detail=f"token introuvable (source : {mailbox.pennylane_token_source})",
-            hint=f"relancer : sparkcli add --name {mailbox.name}",
+            hint=f"relancer : necmesmailer add --name {mailbox.name}",
         )
     # 3. HTTPS guard (T-05-02-01 defense-in-depth)
     if not pennylane_cfg.base_url.startswith("https://"):
@@ -338,7 +338,7 @@ def run_all_checks(settings: SparkCliSettings) -> list[DoctorCheck]:
 
     Check order:
     1. Himalaya binary version
-    2. Himalaya config parse (sparkcli-owned himalaya.toml)
+    2. Himalaya config parse (necmesmailer-owned himalaya.toml)
     3. Ollama HTTP reachability
     4. Ollama vision model present
     5. IMAP TCP+TLS — one check per mailbox
@@ -349,7 +349,7 @@ def run_all_checks(settings: SparkCliSettings) -> list[DoctorCheck]:
     # 1. Himalaya binary
     checks.append(check_himalaya_version())
 
-    # 2. Himalaya config (sparkcli's himalaya.toml, not user's global config)
+    # 2. Himalaya config (necmesmailer's himalaya.toml, not user's global config)
     checks.append(check_himalaya_config(settings.himalaya_config_path))
 
     # 3. Ollama running
@@ -378,7 +378,7 @@ def run_all_checks(settings: SparkCliSettings) -> list[DoctorCheck]:
 
 def render_report(checks: list[DoctorCheck]) -> None:
     """Print a styled pass/fail table to stdout using Typer color markers."""
-    typer.echo("sparkcli doctor")
+    typer.echo("necmesmailer doctor")
     typer.echo("─" * 60)
     for c in checks:
         if c.status == "pass":
@@ -397,7 +397,7 @@ def render_report(checks: list[DoctorCheck]) -> None:
     summary = f"{n_pass} pass, {n_fail} fail, {n_skip} skip"
     if n_fail:
         typer.secho(
-            f"{summary} — run `sparkcli doctor` again after fixing.",
+            f"{summary} — run `necmesmailer doctor` again after fixing.",
             fg=typer.colors.RED,
         )
     else:

@@ -51,7 +51,7 @@ ollama pull qwen2.5:7b      # modèle texte (~5 Go) — fast path optionnel pour
 
 ⚠️ Il faut au moins le modèle vision. Le modèle texte est optionnel.
 
-### 5. Installer sparkcli depuis le repo
+### 5. Installer necmesmailer depuis le repo
 
 ```bash
 cd /chemin/vers/sparkCli
@@ -60,13 +60,13 @@ uv tool install .
 
 Si `~/.local/bin` n'est pas dans ton `$PATH`, lance `uv tool update-shell` puis ouvre un nouveau terminal.
 
-Vérif : `sparkcli --version` doit afficher `sparkcli 0.1.0`.
+Vérif : `necmesmailer --version` doit afficher `necmesmailer 0.1.0`.
 
 ---
 
 ## Générer un Gmail App Password
 
-Un **App Password** est un mot de passe spécifique à une app (16 caractères), distinct de ton mot de passe Google normal. C'est ce que sparkcli (via Himalaya) utilise pour se connecter à Gmail en IMAP. Aucun OAuth nécessaire.
+Un **App Password** est un mot de passe spécifique à une app (16 caractères), distinct de ton mot de passe Google normal. C'est ce que necmesmailer (via Himalaya) utilise pour se connecter à Gmail en IMAP. Aucun OAuth nécessaire.
 
 ### Pré-requis Google
 
@@ -79,42 +79,42 @@ Un **App Password** est un mot de passe spécifique à une app (16 caractères),
 2. Si Google demande "Connectez-vous" → tape ton mot de passe normal + valide la 2FA.
 
 3. Sur la page **Mots de passe d'application** :
-   - Champ "Nom de l'application" : tape `sparkcli` (ou ce que tu veux, juste un libellé).
+   - Champ "Nom de l'application" : tape `necmesmailer` (ou ce que tu veux, juste un libellé).
    - Clique **Créer**.
 
 4. Google affiche une chaîne **16 caractères** sur fond jaune, format `abcd efgh ijkl mnop` (4 blocs de 4 séparés par espaces).
    - **Copie-la immédiatement** — Google ne te la montrera plus jamais.
-   - Les espaces sont juste cosmétiques — tu peux les inclure ou pas quand tu la rentres dans sparkcli (sparkcli strip les espaces).
+   - Les espaces sont juste cosmétiques — tu peux les inclure ou pas quand tu la rentres dans necmesmailer (necmesmailer strip les espaces).
 
 5. Clique **OK** — Google enregistre l'App Password côté serveur.
 
 ### Révocation (si fuite)
 
-Retourne sur [https://myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords), retrouve "sparkcli", clique l'icône poubelle. Ton mot de passe Google principal reste inchangé, seul l'accès sparkcli est coupé. Tu peux en regénérer une nouvelle à tout moment.
+Retourne sur [https://myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords), retrouve "necmesmailer", clique l'icône poubelle. Ton mot de passe Google principal reste inchangé, seul l'accès necmesmailer est coupé. Tu peux en regénérer une nouvelle à tout moment.
 
 ### Sécurité — bon à savoir
 
 - Chaque App Password donne accès TOTAL à l'inbox Gmail (read + write + delete + move). Traite-la comme un secret de niveau "session login".
-- sparkcli la stocke dans le **macOS Keychain** (encrypté, protégé par ton login Mac) — jamais en clair sur disque, jamais loggée.
+- necmesmailer la stocke dans le **macOS Keychain** (encrypté, protégé par ton login Mac) — jamais en clair sur disque, jamais loggée.
 
 ---
 
-## Setup sparkcli
+## Setup necmesmailer
 
-### 1. `sparkcli init` (1 fois)
+### 1. `necmesmailer init` (1 fois)
 
 ```bash
-sparkcli init
+necmesmailer init
 ```
 
 Crée :
-- `~/.config/sparkcli/config.toml` — config de base (modèles Ollama, paths, etc.)
-- `~/.sparkcli/state.db` — DB SQLite locale (idempotence, suivi emails traités)
+- `~/.config/necmesmailer/config.toml` — config de base (modèles Ollama, paths, etc.)
+- `~/.necmesmailer/state.db` — DB SQLite locale (idempotence, suivi emails traités)
 
-### 2. `sparkcli add` (1 fois par compte Gmail)
+### 2. `necmesmailer add` (1 fois par compte Gmail)
 
 ```bash
-sparkcli add
+necmesmailer add
 ```
 
 Te prompt interactivement :
@@ -132,12 +132,12 @@ Effets :
 - Ajoute un `[[mailboxes]]` block dans `config.toml`
 - Régénère `himalaya.toml` automatiquement
 
-Répète `sparkcli add` pour chaque compte Gmail à surveiller.
+Répète `necmesmailer add` pour chaque compte Gmail à surveiller.
 
-### 3. `sparkcli doctor` (à chaque doute)
+### 3. `necmesmailer doctor` (à chaque doute)
 
 ```bash
-sparkcli doctor
+necmesmailer doctor
 ```
 
 Vérifie les pré-requis :
@@ -153,15 +153,15 @@ Sortie attendue : `N pass, 0 fail, 0 skip`.
 
 ## Usage
 
-### `sparkcli run --dryrun` — Preview safe
+### `necmesmailer run --dryrun` — Preview safe
 
 ```bash
-sparkcli run --dryrun
+necmesmailer run --dryrun
 ```
 
 Fait :
 - ✓ Liste emails INBOX Gmail
-- ✓ Télécharge PJ PDF dans `/tmp/sparkcli/<run_id>/`
+- ✓ Télécharge PJ PDF dans `/tmp/necmesmailer/<run_id>/`
 - ✓ Classifie via LLM
 - ✓ Affiche table proposée
 
@@ -173,10 +173,10 @@ Fait :
 
 Utilise ce mode pour vérifier que tout marche AVANT le live run.
 
-### `sparkcli run` — Live
+### `necmesmailer run` — Live
 
 ```bash
-sparkcli run
+necmesmailer run
 ```
 
 Pipeline complète :
@@ -193,10 +193,10 @@ Pipeline complète :
 
 Si une opération échoue après écriture fichier mais avant archive Gmail, le fichier reste sur disque et le run suivant retentera l'archive Gmail seul (résilience).
 
-### `sparkcli run --mailbox <nom>` — Une seule boîte
+### `necmesmailer run --mailbox <nom>` — Une seule boîte
 
 ```bash
-sparkcli run --mailbox perso
+necmesmailer run --mailbox perso
 ```
 
 Limite l'exécution à un compte spécifique (utile pour debug).
@@ -204,15 +204,15 @@ Limite l'exécution à un compte spécifique (utile pour debug).
 ### Toutes les commandes
 
 ```bash
-sparkcli init                  # Crée config + state dir (1 fois)
-sparkcli add                   # Enregistre un compte Gmail (interactif)
-sparkcli doctor                # Vérifie pré-requis
-sparkcli init-himalaya         # Régénère himalaya.toml depuis config.toml (auto à chaque `add`)
-sparkcli run                   # Pipeline complète live
-sparkcli run --dryrun          # Preview sans écriture ni archive
-sparkcli run --mailbox <nom>   # Limite à un compte
-sparkcli --help                # Aide générale
-sparkcli <cmd> --help          # Aide d'une sous-commande
+necmesmailer init                  # Crée config + state dir (1 fois)
+necmesmailer add                   # Enregistre un compte Gmail (interactif)
+necmesmailer doctor                # Vérifie pré-requis
+necmesmailer init-himalaya         # Régénère himalaya.toml depuis config.toml (auto à chaque `add`)
+necmesmailer run                   # Pipeline complète live
+necmesmailer run --dryrun          # Preview sans écriture ni archive
+necmesmailer run --mailbox <nom>   # Limite à un compte
+necmesmailer --help                # Aide générale
+necmesmailer <cmd> --help          # Aide d'une sous-commande
 ```
 
 ---
@@ -221,7 +221,7 @@ sparkcli <cmd> --help          # Aide d'une sous-commande
 
 ### Ollama local (défaut)
 
-Gratuit, tout en local, GPU Metal sur Apple Silicon. Lent (~15-30s par PDF). Modèles configurables dans `~/.config/sparkcli/config.toml` :
+Gratuit, tout en local, GPU Metal sur Apple Silicon. Lent (~15-30s par PDF). Modèles configurables dans `~/.config/necmesmailer/config.toml` :
 
 ```toml
 [llm]
@@ -238,16 +238,16 @@ Si `text_model == vision_model`, le backend envoie toujours text+image (qualité
 1. Crée une clé API sur [console.anthropic.com](https://console.anthropic.com).
 2. Stocke-la :
    ```bash
-   echo 'ANTHROPIC_API_KEY=sk-ant-...' >> ~/.config/sparkcli/.env
-   chmod 600 ~/.config/sparkcli/.env
+   echo 'ANTHROPIC_API_KEY=sk-ant-...' >> ~/.config/necmesmailer/.env
+   chmod 600 ~/.config/necmesmailer/.env
    ```
-3. Édite `~/.config/sparkcli/config.toml` :
+3. Édite `~/.config/necmesmailer/config.toml` :
    ```toml
    [llm]
    backend = "claude"
    claude_model = "claude-haiku-4-5"
    ```
-4. `sparkcli doctor` pour vérifier.
+4. `necmesmailer doctor` pour vérifier.
 
 Coût : ~$0.0008 par PDF avec claude-haiku-4-5. Négligeable pour quelques factures par semaine.
 
@@ -265,7 +265,7 @@ Coût : ~$0.0008 par PDF avec claude-haiku-4-5. Négligeable pour quelques factu
 
 ## "Done" dans Spark Mail
 
-sparkcli archive l'email côté Gmail (move vers `[Gmail]/All Mail` ou `[Gmail]/Tous les messages` selon ta locale). Spark Mail détecte ça au prochain sync IMAP et affiche l'email comme **"done"** (= disparaît de l'inbox Spark, va dans "Done" / Archive). Pas de dépendance Spark CLI nécessaire — c'est l'opération IMAP standard qui produit cet effet visuel.
+necmesmailer archive l'email côté Gmail (move vers `[Gmail]/All Mail` ou `[Gmail]/Tous les messages` selon ta locale). Spark Mail détecte ça au prochain sync IMAP et affiche l'email comme **"done"** (= disparaît de l'inbox Spark, va dans "Done" / Archive). Pas de dépendance Spark CLI nécessaire — c'est l'opération IMAP standard qui produit cet effet visuel.
 
 ---
 
@@ -273,13 +273,13 @@ sparkcli archive l'email côté Gmail (move vers `[Gmail]/All Mail` ou `[Gmail]/
 
 | Symptôme | Solution |
 |----------|----------|
-| `command not found: sparkcli` | `uv tool update-shell` puis ouvre nouveau terminal, OU utilise le path complet `~/.local/bin/sparkcli` |
+| `command not found: necmesmailer` | `uv tool update-shell` puis ouvre nouveau terminal, OU utilise le path complet `~/.local/bin/necmesmailer` |
 | `Ollama not running` | `brew services start ollama` |
 | `Model qwen2.5vl:7b not found` | `ollama pull qwen2.5vl:7b` |
 | Doctor "IMAP TCP+TLS fail" | Vérifie connexion internet + `imap.gmail.com:993` joignable (`nc -z imap.gmail.com 993`) |
 | Run live échoue mid-flow, fichier écrit mais pas archivé Gmail | Normal — le fichier reste, le run suivant retente l'archive Gmail seul (status `archived_pending` dans state.db) |
 | App Password rejetée à la connexion IMAP | Vérifie 2FA Google activée + App Password générée DEPUIS le compte Gmail à utiliser (pas un autre) |
-| `sparkcli add` → duplicate name | Le nom est déjà pris dans config.toml. Choisis-en un autre. |
+| `necmesmailer add` → duplicate name | Le nom est déjà pris dans config.toml. Choisis-en un autre. |
 | Run très lent (3-5 min ou plus) | Bottleneck Ollama local. Switch sur Claude API pour ~1-2s/PDF (voir section Backend) |
 
 ---
@@ -295,7 +295,7 @@ sparkcli archive l'email côté Gmail (move vers `[Gmail]/All Mail` ou `[Gmail]/
 | **Typer** | CLI framework |
 | **pydantic-settings** | Config TOML + env vars + Pydantic v2 |
 | **PyMuPDF** | Extraction texte + rendering image PDF |
-| **SQLite** (stdlib) | State DB locale (`~/.sparkcli/state.db`) |
+| **SQLite** (stdlib) | State DB locale (`~/.necmesmailer/state.db`) |
 | **macOS Keychain** (`security`) | Stockage encrypté des App Passwords |
 
 ---

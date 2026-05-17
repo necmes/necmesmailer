@@ -1,6 +1,6 @@
-"""Integration smoke — gated by SPARKCLI_INTEGRATION_PENNYLANE=1.
+"""Integration smoke — gated by NECMESMAILER_INTEGRATION_PENNYLANE=1.
 
-Runs against a real Pennylane sandbox using ``SPARKCLI_PENNYLANE_TEST_TOKEN``.
+Runs against a real Pennylane sandbox using ``NECMESMAILER_PENNYLANE_TEST_TOKEN``.
 Both env vars are required; if either is missing the entire module is skipped.
 
 Mirrors ``tests/test_integration_himalaya.py``.
@@ -16,9 +16,9 @@ The idempotence assertion is the load-bearing post-ship validation for D-06 +
 state.is_pushed_pennylane + the TUI `p` keybind no-op-on-repeat behavior (D-07).
 
 Run manually with:
-    SPARKCLI_INTEGRATION_PENNYLANE=1 \\
-        SPARKCLI_PENNYLANE_TEST_TOKEN=<token> \\
-        SPARKCLI_PENNYLANE_TEST_SUPPLIER='<existing supplier name>' \\
+    NECMESMAILER_INTEGRATION_PENNYLANE=1 \\
+        NECMESMAILER_PENNYLANE_TEST_TOKEN=<token> \\
+        NECMESMAILER_PENNYLANE_TEST_SUPPLIER='<existing supplier name>' \\
         ~/.local/bin/uv run pytest tests/test_integration_pennylane.py -v
 """
 
@@ -32,10 +32,10 @@ from pathlib import Path
 import pytest
 
 pytestmark = pytest.mark.skipif(
-    os.environ.get("SPARKCLI_INTEGRATION_PENNYLANE") != "1"
-    or not os.environ.get("SPARKCLI_PENNYLANE_TEST_TOKEN"),
+    os.environ.get("NECMESMAILER_INTEGRATION_PENNYLANE") != "1"
+    or not os.environ.get("NECMESMAILER_PENNYLANE_TEST_TOKEN"),
     reason=(
-        "SPARKCLI_INTEGRATION_PENNYLANE=1 + SPARKCLI_PENNYLANE_TEST_TOKEN required "
+        "NECMESMAILER_INTEGRATION_PENNYLANE=1 + NECMESMAILER_PENNYLANE_TEST_TOKEN required "
         "for live Pennylane sandbox smoke."
     ),
 )
@@ -52,7 +52,7 @@ def _make_minimal_pdf(tmp_path: Path, *, suffix: str = "smoke") -> Path:
     unique = uuid.uuid4().hex.encode("ascii")
     pdf.write_bytes(
         b"%PDF-1.4\n"
-        b"% sparkcli integration smoke " + unique + b"\n"
+        b"% necmesmailer integration smoke " + unique + b"\n"
         b"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
         b"2 0 obj<</Type/Pages/Count 0/Kids[]>>endobj\n"
         b"xref\n0 3\n0000000000 65535 f\n"
@@ -67,9 +67,9 @@ def test_pennylane_health_check_against_sandbox(tmp_path: Path) -> None:
 
     Validates the GET /me probe end-to-end + Authorization header round-trip.
     """
-    from sparkcli.sink.pennylane import PennylaneSinkAdapter
+    from necmesmailer.sink.pennylane import PennylaneSinkAdapter
 
-    token = os.environ["SPARKCLI_PENNYLANE_TEST_TOKEN"]
+    token = os.environ["NECMESMAILER_PENNYLANE_TEST_TOKEN"]
     adapter = PennylaneSinkAdapter(
         token=token,
         base_url="https://app.pennylane.com/api/external/v2",
@@ -91,9 +91,9 @@ def test_pennylane_push_smoke_against_sandbox(tmp_path: Path) -> None:
     just verifies that the adapter wires up correctly end-to-end without
     crashing on the network layer.
     """
-    from sparkcli.sink.pennylane import PennylaneSinkAdapter
+    from necmesmailer.sink.pennylane import PennylaneSinkAdapter
 
-    token = os.environ["SPARKCLI_PENNYLANE_TEST_TOKEN"]
+    token = os.environ["NECMESMAILER_PENNYLANE_TEST_TOKEN"]
     pdf = _make_minimal_pdf(tmp_path, suffix="smoke")
     adapter = PennylaneSinkAdapter(
         token=token,
@@ -103,8 +103,8 @@ def test_pennylane_push_smoke_against_sandbox(tmp_path: Path) -> None:
     try:
         result = adapter.push(
             pdf,
-            message_id="<integration-smoke@sparkcli>",
-            company_name=os.environ.get("SPARKCLI_PENNYLANE_TEST_SUPPLIER", "Acme"),
+            message_id="<integration-smoke@necmesmailer>",
+            company_name=os.environ.get("NECMESMAILER_PENNYLANE_TEST_SUPPLIER", "Acme"),
             invoice_date="2026-01-01",
         )
         # Result may be ok=True (if a supplier matches + no validation errors)
@@ -142,14 +142,14 @@ def test_pennylane_sink08_idempotence_real_push_twice(tmp_path: Path) -> None:
     """
     from datetime import datetime, timezone
 
-    from sparkcli.llm.types import InvoiceMetadata
-    from sparkcli.mail.types import EmailEnvelope
-    from sparkcli.sink.pennylane import PennylaneSinkAdapter
-    from sparkcli.state import init_db, is_pushed_pennylane, mark_classified
-    from sparkcli.triage import _make_push_current
+    from necmesmailer.llm.types import InvoiceMetadata
+    from necmesmailer.mail.types import EmailEnvelope
+    from necmesmailer.sink.pennylane import PennylaneSinkAdapter
+    from necmesmailer.state import init_db, is_pushed_pennylane, mark_classified
+    from necmesmailer.triage import _make_push_current
 
-    token = os.environ["SPARKCLI_PENNYLANE_TEST_TOKEN"]
-    supplier_name = os.environ.get("SPARKCLI_PENNYLANE_TEST_SUPPLIER", "Acme")
+    token = os.environ["NECMESMAILER_PENNYLANE_TEST_TOKEN"]
+    supplier_name = os.environ.get("NECMESMAILER_PENNYLANE_TEST_SUPPLIER", "Acme")
 
     db_path = tmp_path / "state.db"
     init_db(db_path)
@@ -157,7 +157,7 @@ def test_pennylane_sink08_idempotence_real_push_twice(tmp_path: Path) -> None:
     pdf = _make_minimal_pdf(tmp_path, suffix="idempotent")
     pdf_sha = hashlib.sha256(pdf.read_bytes()).hexdigest()
 
-    message_id = f"<integration-idempotence-{uuid.uuid4().hex[:8]}@sparkcli>"
+    message_id = f"<integration-idempotence-{uuid.uuid4().hex[:8]}@necmesmailer>"
     mailbox_name = "integration"
 
     metadata = InvoiceMetadata(
@@ -222,7 +222,7 @@ def test_pennylane_sink08_idempotence_real_push_twice(tmp_path: Path) -> None:
         if not first_pushed:
             pytest.skip(
                 f"First push did not mark pushed_pennylane_at (msg={msg1!r}). "
-                f"Set SPARKCLI_PENNYLANE_TEST_SUPPLIER to an existing supplier in "
+                f"Set NECMESMAILER_PENNYLANE_TEST_SUPPLIER to an existing supplier in "
                 f"the sandbox workspace to exercise SINK-08."
             )
 
