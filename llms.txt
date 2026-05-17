@@ -1,0 +1,31 @@
+# necmesmailer
+
+> macOS-local Python CLI that triages Gmail invoices via Himalaya IMAP and pushes selected PDFs to Pennylane, with explicit human-in-the-loop archival.
+
+necmesmailer lists INBOX messages from one or more personal Gmail accounts, renders them in a `prompt_toolkit` triage TUI, lets the user multi-select, downloads PDF attachments, archives chosen mails to Gmail "All Mail", and optionally uploads PDFs as supplier invoices to Pennylane. Single-user, single-machine, secrets in macOS Keychain. Python 3.12+, `uv`, Typer, Pydantic v2, Himalaya CLI (Rust sub-process). No auto-archive — every Gmail mutation requires an explicit keypress.
+
+## Docs
+
+- [README](https://github.com/necmes/necmesmailer/blob/main/README.md): What it does, install steps for Himalaya / Ollama / uv, Gmail App Password setup, CLI usage
+- [AGENTS.md](https://github.com/necmes/necmesmailer/blob/main/AGENTS.md): Project conventions for coding agents — architecture map, abstractions, test rules, commit format, footguns
+- [pyproject.toml](https://github.com/necmes/necmesmailer/blob/main/pyproject.toml): Dependencies, Python version floor, `necmesmailer` entry point
+- [.env.example](https://github.com/necmes/necmesmailer/blob/main/.env.example): Env-var contract for secrets when `password_source = "env"`
+- [config.toml.example](https://github.com/necmes/necmesmailer/blob/main/config.toml.example): Reference config layout for mailboxes, LLM backend, Pennylane, output paths
+
+## Source
+
+- [CLI entry](https://github.com/necmes/necmesmailer/blob/main/src/necmesmailer/cli.py): Typer app, commands `init` / `add` / `doctor` / `init-himalaya` / `run` / `mailboxes`
+- [Triage TUI](https://github.com/necmes/necmesmailer/blob/main/src/necmesmailer/triage.py): `prompt_toolkit` interactive interface, keybinds, bulk download / archive / push
+- [Config](https://github.com/necmes/necmesmailer/blob/main/src/necmesmailer/config.py): Pydantic settings, TOML loader, keyring/env secret resolvers
+- [Doctor](https://github.com/necmes/necmesmailer/blob/main/src/necmesmailer/doctor.py): Pre-flight checks for Himalaya, Ollama, IMAP, Pennylane
+- [Mail adapter ABC](https://github.com/necmes/necmesmailer/blob/main/src/necmesmailer/mail/adapter.py): `MailAdapter` interface and error type
+- [Himalaya adapter](https://github.com/necmes/necmesmailer/blob/main/src/necmesmailer/mail/himalaya.py): IMAP via Himalaya CLI sub-process with isolated `--config`
+- [Sink ABC](https://github.com/necmes/necmesmailer/blob/main/src/necmesmailer/sink/adapter.py): `InvoiceSinkAdapter` interface and `InvoiceSinkError` hierarchy
+- [Sink factory](https://github.com/necmes/necmesmailer/blob/main/src/necmesmailer/sink/factory.py): Dispatch between `NoopSinkAdapter` and `PennylaneSinkAdapter` per mailbox
+- [Pennylane sink](https://github.com/necmes/necmesmailer/blob/main/src/necmesmailer/sink/pennylane.py): Two-step file-attachment + supplier-invoice upload over `httpx` with retry
+- [State DB](https://github.com/necmes/necmesmailer/blob/main/src/necmesmailer/state.py): SQLite idempotence layer keyed by RFC 5322 Message-ID and PDF SHA-256
+- [Setup helpers](https://github.com/necmes/necmesmailer/blob/main/src/necmesmailer/setup.py): `init` and `add` mutation logic, keyring writes, Pennylane attach
+
+## Optional
+
+- [GSD planning](https://github.com/necmes/necmesmailer/tree/main/.planning): Planning artifacts directory (note: gitignored, not present in the GitHub checkout — context for Claude Code sessions only)
