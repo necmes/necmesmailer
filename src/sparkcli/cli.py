@@ -473,7 +473,7 @@ def triage(
         )
         raise typer.Exit(2)
 
-    triage_mailbox(settings, target)
+    triage_mailbox(settings, target, db_path=settings.state_db_path)
 
 
 @app.command("grab")
@@ -532,7 +532,7 @@ def grab(
         )
         raise typer.Exit(2)
 
-    grab_mailbox(settings, target)
+    grab_mailbox(settings, target, db_path=settings.state_db_path)
 
 
 @app.command("mailboxes")

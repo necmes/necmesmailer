@@ -29,5 +29,11 @@ class NoopSinkAdapter(InvoiceSinkAdapter):
     def health_check(self) -> None:
         return None
 
+    def close(self) -> None:
+        """No-op close — symmetry with PennylaneSinkAdapter so callers can wrap
+        any sink in a uniform ``try/finally: sink.close()`` block (Pitfall 4).
+        """
+        return None
+
     def __repr__(self) -> str:
         return "NoopSinkAdapter()"

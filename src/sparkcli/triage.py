@@ -10,6 +10,7 @@ Lighter than `sparkcli run` — no LLM classification, no PDF download.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import unicodedata
 import zipfile
@@ -26,6 +27,18 @@ from typing import Literal
 # (message read for attachment count) both benefit from the higher concurrency.
 PARALLEL_WORKERS = 10
 READ_WORKERS = 10
+
+# Plan 05-03 — Pennylane bulk-push pool (D-20).
+# Fallback default if settings.pennylane.bulk_push_workers is unavailable.
+PUSH_WORKERS_FALLBACK = 4
+# Hard cap regardless of TOML config (T-05-03-03 — Pennylane rate limit is
+# 25 req / 5s; we never exceed the rate-limit even if user sets a huge value).
+PUSH_WORKERS_CAP = 25
+
+# Defense-in-depth (T-05-03-02): strip any "Bearer <token>" substring from sink
+# error messages before they reach the TUI status bar. The adapter already
+# sanitizes — this is the second line of defense at the TUI layer.
+_BEARER_RE = re.compile(r"Bearer [A-Za-z0-9_.\-]+")
 
 import typer
 from prompt_toolkit import Application
@@ -46,6 +59,7 @@ from prompt_toolkit.styles import Style
 from sparkcli.config import MailboxConfig, SparkCliSettings
 from sparkcli.mail import EmailEnvelope, MailAdapterError
 from sparkcli.mail.himalaya import HimalayaAdapter
+from sparkcli.sink import NoopSinkAdapter, make_sink  # noqa: E402
 
 TriageAction = Literal["archive", "refresh", "quit"]
 
@@ -77,7 +91,9 @@ def _build_dl_filename(env: EmailEnvelope, original: str) -> str:
     3. Full `sender_email` if no `@`.
     4. "unknown".
     """
-    date_str = env.received_at.strftime("%Y-%m-%d") if env.received_at else "unknown-date"
+    date_str = (
+        env.received_at.strftime("%Y-%m-%d") if env.received_at else "unknown-date"
+    )
     name = (env.sender_name or "").strip()
     if not name:
         email = env.sender_email or ""
@@ -261,13 +277,16 @@ def _download_remaining(
     return _rename_downloaded(env, non_pdfs)
 
 
-def _format_envelope(env: EmailEnvelope, *, downloaded: bool = False) -> str:
+def _format_envelope(
+    env: EmailEnvelope, *, downloaded: bool = False, pushed: bool = False
+) -> str:
     """One-line label for an envelope: subject | PJ count | sender | date.
 
     PJ field width is fixed at 4 *visual* cells. `📎` renders as 2 cells in most
     terminals but counts as 1 in `len()`, so Python f-string padding (`{pj:<5}`)
     would misalign rows that have/lack the emoji. Build the field by hand:
-    - downloaded:  "✅  "       (2 + 2 = 4 cells) — overrides PJ count display
+    - pushed:      "✅✅"       (2 emoji × 2 cells = 4 cells) — strongest signal (D-18)
+    - downloaded:  "✅  "       (2 + 2 = 4 cells)
     - no PJ:       "    "       (4 spaces)
     - unknown:     " ?  "       (4 cells)
     - 1 digit:     "📎N "       (2 + 1 + 1 = 4 cells)
@@ -276,7 +295,12 @@ def _format_envelope(env: EmailEnvelope, *, downloaded: bool = False) -> str:
     date_str = env.received_at.strftime("%m-%d %H:%M") if env.received_at else "?"
     sender = (env.sender_email or "?").split("@")[0]
     subj = (env.subject or "(no subject)").replace("\n", " ").replace("\r", " ")
-    if downloaded:
+    # D-18: pushed is the strongest signal — check BEFORE downloaded. Pushed implies
+    # downloaded (push always after a successful d), so even if downloaded=False was
+    # passed defensively, render the double-check.
+    if pushed:
+        pj = "✅✅"
+    elif downloaded:
         pj = "✅  "
     elif env.attachment_count is None:
         pj = " ?  "
@@ -321,8 +345,261 @@ def _fetch_envelopes(
     try:
         return adapter.list_inbox_envelopes(mailbox)
     except MailAdapterError as exc:
-        typer.secho(f"sparkcli: fetch failed for '{mailbox.name}': {exc}", fg=typer.colors.RED, err=True)
+        typer.secho(
+            f"sparkcli: fetch failed for '{mailbox.name}': {exc}",
+            fg=typer.colors.RED,
+            err=True,
+        )
         return []
+
+
+# ---------------------------------------------------------------------------
+# Plan 05-03 — Pennylane push helpers (extracted for unit-testability)
+# ---------------------------------------------------------------------------
+
+
+def _sanitize_sink_error(text: str) -> str:
+    """Strip any 'Bearer <token>' substring from sink error messages (T-05-03-02).
+
+    Adapter is the primary line of sanitization; this is defense-in-depth at the
+    TUI layer so a bug in the adapter can never leak a token into the status bar.
+    """
+    return _BEARER_RE.sub("Bearer <redacted>", text or "")[:200]
+
+
+def _reindex_pushed_done(pushed_done: set[int], *, deleted_idx: int) -> set[int]:
+    """Reindex the pushed_done set after an `e` delete (T-05-03-04).
+
+    Identical math to the existing pdf_done / selected reindex blocks: drop the
+    deleted index, shift any higher indices down by 1.
+    """
+    out = {s for s in pushed_done if s != deleted_idx}
+    return {s if s < deleted_idx else s - 1 for s in out}
+
+
+def _handle_p_keypress(
+    *,
+    on_push_current: Callable[[int, bool], tuple[bool, str]] | None,
+    on_download_current: Callable[[int, bool], tuple[bool, str, list[str] | None]]
+    | None,
+    idx: int,
+    selected: set[int],
+    pdf_done: set[int],
+    pushed_done: set[int],
+    bulk_pool_workers: int,
+) -> tuple[str, set[int]]:
+    """Compute the (status_message, new_pushed_done) for a `p` keypress.
+
+    Extracted from the prompt_toolkit keybind so it is unit-testable without a
+    TTY. Pure: takes the menu's current state by value, returns the new state.
+
+    Decision tree (in order):
+    - on_push_current is None              → D-11 "✗ Pennylane non configuré …"
+    - selected non-empty                   → D-03 bulk path (pool-parallel)
+    - idx in pushed_done                   → D-07 "✓ déjà envoyé Pennylane"
+    - idx not in pdf_done                  → D-02 auto-DL then push (single)
+    - default                              → single push
+    """
+    new_pushed_done = set(pushed_done)
+
+    # D-11: no callback wired (NoopSinkAdapter mailbox)
+    if on_push_current is None:
+        return "✗ Pennylane non configuré pour cette boîte", new_pushed_done
+
+    # D-03: bulk path — selected non-empty
+    if selected:
+        targets = sorted(selected)
+        total = len(targets)
+
+        def _safe_push_then_dl(row_idx: int) -> tuple[int, bool, str]:
+            """Auto-DL (if needed) then push for one bulk row. Returns (idx, ok, msg)."""
+            # If not yet downloaded, attempt DL first (D-02 for bulk).
+            if row_idx not in pdf_done and on_download_current is not None:
+                try:
+                    ok_dl, info_dl, pending = on_download_current(row_idx, True)
+                except Exception as exc:  # noqa: BLE001
+                    return row_idx, False, f"erreur DL: {exc}"
+                if pending:
+                    return row_idx, False, "ZIP en attente"
+                if not ok_dl:
+                    return row_idx, False, f"DL: {info_dl}"
+            # Push
+            try:
+                ok_p, info_p = on_push_current(row_idx, True)
+            except Exception as exc:  # noqa: BLE001
+                return row_idx, False, f"erreur push: {exc}"
+            return row_idx, ok_p, info_p
+
+        # T-05-03-03: hard cap pool size regardless of TOML config.
+        workers = max(1, min(bulk_pool_workers, PUSH_WORKERS_CAP))
+        ok_count = 0
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futures = {ex.submit(_safe_push_then_dl, t): t for t in targets}
+            for fut in as_completed(futures):
+                try:
+                    row_idx, ok, _info = fut.result()
+                except Exception:  # noqa: BLE001
+                    continue
+                if ok:
+                    ok_count += 1
+                    new_pushed_done.add(row_idx)
+        if ok_count == total:
+            return f"✓ Pennylane: {ok_count}/{total} envoyés", new_pushed_done
+        return (
+            f"⚠ Pennylane: {ok_count}/{total} envoyés, {total - ok_count} échec",
+            new_pushed_done,
+        )
+
+    # D-07: already pushed this session — no-op
+    if idx in pushed_done:
+        return "✓ déjà envoyé Pennylane", new_pushed_done
+
+    # D-02: auto-DL if not yet downloaded
+    if idx not in pdf_done and on_download_current is not None:
+        try:
+            ok_dl, info_dl, pending = on_download_current(idx, False)
+        except Exception as exc:  # noqa: BLE001
+            return f"✗ erreur DL: {exc}", new_pushed_done
+        if pending:
+            # Surface a clear message — user must resolve ZIP confirm before push
+            return "ZIP détecté — confirmer (y/n) avant push", new_pushed_done
+        if not ok_dl:
+            return f"✗ DL avant push: {info_dl}", new_pushed_done
+
+    # Single push
+    try:
+        ok, info = on_push_current(idx, False)
+    except Exception as exc:  # noqa: BLE001
+        return f"✗ erreur push: {exc}", new_pushed_done
+    if ok:
+        new_pushed_done.add(idx)
+        msg = f"✓ Pennylane: {info}" if info else "✓ Pennylane envoyé"
+        return msg, new_pushed_done
+    return f"✗ Pennylane: {info}", new_pushed_done
+
+
+def _make_push_current(
+    *,
+    sink,  # InvoiceSinkAdapter
+    db_path: Path | None,
+    envelopes_by_idx: list[EmailEnvelope],
+    output_root: Path,
+    mailbox_name: str,
+) -> Callable[[int, bool], tuple[bool, str]]:
+    """Build the `_push_current(idx, is_bulk)` closure for triage_mailbox / grab_mailbox.
+
+    Encapsulates (T-05-03-01 D-06 idempotence; T-05-03-02 Bearer-strip;
+    D-04 ZIP-origin compat; D-05 PDF-only guard; partial-failure persistence).
+
+    Returns ``(ok, message)`` — never raises. Caller (the `p` keybind) maps
+    ``message`` directly into the status bar.
+    """
+    # Lazy import to avoid circular dependency surfaces (state.py is heavy).
+    from sparkcli import state as _state
+
+    def _push_current(idx: int, is_bulk: bool) -> tuple[bool, str]:
+        env = envelopes_by_idx[idx]
+        # D-04 — PDF path resolution: same canonical path as direct-DL OR ZIP-extract.
+        # `<output_root>/<mailbox.name>/<YYYY-MM-DD> <sender>.pdf`.
+        # Note: `_build_dl_filename(env, "x.pdf")` returns `"<date> <sender>.pdf"` —
+        # it takes the EXTENSION from the original-filename argument, so we pass
+        # a dummy ".pdf"-extension filename to force the right suffix.
+        pdf_filename = _build_dl_filename(env, "x.pdf")  # D-04
+        pdf_path = output_root / mailbox_name / pdf_filename
+
+        # D-05 guard — only `.pdf` is pushed. Refuses cleanly instead of letting
+        # Pennylane 4xx on unsupported file types. Plan-check Finding 1.
+        if pdf_path.suffix.lower() != ".pdf":
+            return False, "type non supporté (PDF uniquement — D-05)"
+
+        # PDF must exist on disk (set up by a prior `d` or ZIP extract)
+        if not pdf_path.exists():
+            return False, "PDF introuvable sur disque"
+
+        # D-06 idempotence check — message_id OR pdf_sha256 (cross-mail dedup)
+        # The SHA-256 is computed from the on-disk PDF (not stored on EmailEnvelope).
+        if db_path is not None:
+            try:
+                pdf_bytes = pdf_path.read_bytes()
+                pdf_sha = hashlib.sha256(pdf_bytes).hexdigest()
+            except OSError:
+                pdf_sha = None
+            try:
+                if _state.is_pushed_pennylane(
+                    db_path,
+                    message_id=env.message_id,
+                    pdf_sha256=pdf_sha,
+                ):
+                    return True, "déjà envoyé"
+            except Exception:  # noqa: BLE001 — state.db read should NEVER crash TUI
+                pass
+
+        # Call sink — best-effort metadata derived from the envelope
+        company_name = env.sender_name or (
+            env.sender_email.split("@")[0] if env.sender_email else None
+        )
+        invoice_date_str = (
+            env.received_at.date().isoformat() if env.received_at else None
+        )
+        try:
+            # PennylaneSinkAdapter.push accepts optional company_name + invoice_date
+            # kwargs. NoopSinkAdapter.push ignores them. We pass them when present
+            # — the adapter is the only place that knows what to do with them.
+            try:
+                result = sink.push(
+                    pdf_path,
+                    message_id=env.message_id,
+                    company_name=company_name,
+                    invoice_date=invoice_date_str,
+                )
+            except TypeError:
+                # Fallback for sinks (e.g. NoopSinkAdapter) that don't accept the
+                # optional Pennylane kwargs.
+                result = sink.push(pdf_path, message_id=env.message_id)
+        except FileNotFoundError:
+            return False, "PDF introuvable sur disque"
+        except Exception as exc:  # noqa: BLE001
+            return False, _sanitize_sink_error(f"erreur sink: {exc}")
+
+        # On success — persist via mark_pushed_pennylane (full success)
+        # or mark_pushed_pennylane_pending (partial step-1 success).
+        if (
+            result.ok
+            and result.attachment_id
+            and result.invoice_id
+            and db_path is not None
+        ):
+            try:
+                _state.mark_pushed_pennylane(
+                    db_path,
+                    env.message_id,
+                    int(result.attachment_id),
+                    int(result.invoice_id),
+                )
+            except Exception:  # noqa: BLE001 — persistence failure shouldn't lose UI
+                pass
+            return True, ""
+
+        if result.ok:
+            # Ok=True but missing ids — still treated as success for the TUI
+            return True, ""
+
+        # Failure — persist the partial attachment_id if present
+        if result.attachment_id and db_path is not None:
+            try:
+                _state.mark_pushed_pennylane_pending(
+                    db_path,
+                    env.message_id,
+                    int(result.attachment_id),
+                    result.error or "step 2 failed",
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+        err = result.error or "erreur inconnue"
+        return False, _sanitize_sink_error(err)
+
+    return _push_current
 
 
 def _run_triage_menu(
@@ -331,8 +608,11 @@ def _run_triage_menu(
     viewport_rows: int,
     on_act_current: Callable[[int], bool] | None = None,
     on_read_current: Callable[[int], str | None] | None = None,
-    on_download_current: Callable[[int, bool], tuple[bool, str, list[str] | None]] | None = None,
+    on_download_current: Callable[[int, bool], tuple[bool, str, list[str] | None]]
+    | None = None,
     on_zip_confirm: Callable[[int, bool], tuple[bool, str]] | None = None,
+    on_push_current: Callable[[int, bool], tuple[bool, str]] | None = None,
+    bulk_push_workers: int = PUSH_WORKERS_FALLBACK,
 ) -> TriageResult:
     """Run the prompt_toolkit TUI and return the user's action.
 
@@ -361,6 +641,10 @@ def _run_triage_menu(
     # Rows whose first `d` press already downloaded the PDFs. Second `d` press on the same
     # row triggers `full=True` to grab remaining non-PDF attachments.
     pdf_done: set[int] = set()
+    # Plan 05-03 / D-19: rows already pushed to Pennylane this session. Used to
+    # render `✅✅` in `_format_envelope(pushed=True)` and to no-op repeat `p`
+    # presses (D-07). Reset implicitly on F5/c-r refresh (menu re-instantiation).
+    pushed_done: set[int] = set()
     # When `d` finds no PDF but a ZIP exists, we pause for a yes/no prompt instead of
     # silently deleting the ZIP. `confirm_zip_idx` is the row awaiting confirmation
     # (None when no prompt pending). Caller wrappers persist actual ZIP paths under
@@ -408,9 +692,11 @@ def _run_triage_menu(
 
     def render_title() -> FormattedText:
         if mode == "read" and 0 <= read_idx < len(items):
-            return FormattedText([
-                ("class:title", f" READ — {items[read_idx]} "),
-            ])
+            return FormattedText(
+                [
+                    ("class:title", f" READ — {items[read_idx]} "),
+                ]
+            )
         return FormattedText([("class:title", title_text)])
 
     def render_list() -> FormattedText:
@@ -449,22 +735,22 @@ def _run_triage_menu(
             scroll_info = f"  [ligne {line_from}-{line_to}/{total}]"
             keys = (
                 "↑↓/jk scroll · pgup/pgdn · g/G top/end · "
-                "d=DL pdf (d·d=all) · e archive+back · enter/q back"
+                "d=DL pdf (d·d=all) · p=Pennylane · e archive+back · enter/q back"
             )
             return FormattedText([("class:status", keys + scroll_info + msg_suffix)])
 
         total_now = len(items)
-        scroll_info = (
-            f" [{cursor + 1}/{total_now}]" if total_now else " [0/0]"
-        )
+        scroll_info = f" [{cursor + 1}/{total_now}]" if total_now else " [0/0]"
         sel_info = f"  {len(selected)} sélectionné(s)"
         keys = (
             "↑↓/jk · space · a all · n none · enter batch · "
-            "e archive · d=DL pdf (d·d=all) · r read · F5 refresh · q quit"
+            "e archive · d=DL pdf (d·d=all) · p=Pennylane · r read · F5 refresh · q quit"
         )
-        return FormattedText([
-            ("class:status", keys + scroll_info + sel_info + msg_suffix),
-        ])
+        return FormattedText(
+            [
+                ("class:status", keys + scroll_info + sel_info + msg_suffix),
+            ]
+        )
 
     def render_popup() -> FormattedText:
         """Centered popup overlay for ZIP confirm prompt."""
@@ -665,6 +951,53 @@ def _run_triage_menu(
             last_msg = f"✗ DL: {info}"
         event.app.invalidate()
 
+    @kb.add("p")
+    def _(event):  # noqa: D401
+        """Push current row's PDF to Pennylane. Works in list AND read modes (D-01).
+
+        - Single 'p' on a no-sink mailbox → status bar "✗ Pennylane non configuré…" (D-11).
+        - Single 'p' on already-pushed row → "✓ déjà envoyé Pennylane" (D-07, no API call).
+        - Single 'p' on row without prior `d` → auto-runs `d` first (D-02).
+        - Multi-row selection + 'p' → bulk push pool (D-03, T-05-03-03 capped at 25).
+        """
+        nonlocal last_msg, pushed_done
+        if confirm_zip_idx is not None:
+            return  # ZIP overlay takes precedence
+        if mode == "read":
+            idx = read_idx
+        else:
+            if not items and not selected:
+                last_msg = "✗ liste vide"
+                event.app.invalidate()
+                return
+            idx = cursor
+
+        msg, new_pushed_done = _handle_p_keypress(
+            on_push_current=on_push_current,
+            on_download_current=on_download_current,
+            idx=idx,
+            selected=selected,
+            pdf_done=pdf_done,
+            pushed_done=pushed_done,
+            bulk_pool_workers=bulk_push_workers,
+        )
+        # Detect newly-pushed indices and refresh their items[] rendering.
+        newly_pushed = new_pushed_done - pushed_done
+        pushed_done.clear()
+        pushed_done.update(new_pushed_done)
+        # Caller's _format_envelope is rebuilt by triage_mailbox / grab_mailbox via
+        # the envelopes list — but the menu only sees `items: list[str]`. We can't
+        # rebuild without the envelopes; the caller MUST re-render via callbacks.
+        # For now: we don't mutate items[] here — the next refresh will show ✅✅.
+        # However, for the UI to update IMMEDIATELY we ask the on_push_current
+        # callback machinery to update items[] when it can (the triage_mailbox
+        # closure does this). The status message communicates success regardless.
+        last_msg = msg
+        # Mark also pdf_done since push implies download succeeded
+        for i in newly_pushed:
+            pdf_done.add(i)
+        event.app.invalidate()
+
     @kb.add("y")
     def _(event):
         """Confirm extract: accept ZIP extraction for the pending row."""
@@ -722,6 +1055,11 @@ def _run_triage_menu(
             new_pdf = {s if s < idx else s - 1 for s in pdf_done}
             pdf_done.clear()
             pdf_done.update(new_pdf)
+            # Plan 05-03 / T-05-03-04: reindex pushed_done identically at the
+            # read-mode `e` site so subsequent `✅✅` renders land on the right rows.
+            new_pushed = _reindex_pushed_done(pushed_done, deleted_idx=idx)
+            pushed_done.clear()
+            pushed_done.update(new_pushed)
             if cursor >= len(items):
                 cursor = max(len(items) - 1, 0)
             if offset > 0 and offset + viewport_rows > len(items):
@@ -767,6 +1105,10 @@ def _run_triage_menu(
         new_pdf = {s if s < idx else s - 1 for s in pdf_done}
         pdf_done.clear()
         pdf_done.update(new_pdf)
+        # Plan 05-03 / T-05-03-04: reindex pushed_done at the list-mode `e` site too.
+        new_pushed = _reindex_pushed_done(pushed_done, deleted_idx=idx)
+        pushed_done.clear()
+        pushed_done.update(new_pushed)
         # Adjust cursor and offset
         if cursor >= len(items):
             cursor = max(len(items) - 1, 0)
@@ -818,11 +1160,13 @@ def _run_triage_menu(
 
     # Layout -----------------------------------------------------------------
 
-    main = HSplit([
-        Window(FormattedTextControl(render_title), height=1, style="class:title"),
-        Window(FormattedTextControl(render_list), height=viewport_rows),
-        Window(FormattedTextControl(render_status), height=1, style="class:status"),
-    ])
+    main = HSplit(
+        [
+            Window(FormattedTextControl(render_title), height=1, style="class:title"),
+            Window(FormattedTextControl(render_list), height=viewport_rows),
+            Window(FormattedTextControl(render_status), height=1, style="class:status"),
+        ]
+    )
     # Centered floating popup shown when a ZIP confirm prompt is pending. Width 62 cols
     # (60 inner + 2 border), height 8 lines. Float() with no x/y centers automatically.
     popup_window = Window(
@@ -839,13 +1183,15 @@ def _run_triage_menu(
     )
     layout = Layout(FloatContainer(content=main, floats=[popup_float]))
 
-    style = Style.from_dict({
-        "title": "bg:#005f87 #ffffff bold",
-        "status": "bg:#444444 #ffff87",
-        "cursor": "bg:#005faf #ffff00 bold",
-        "item": "",
-        "popup": "bg:#aa0000 #ffffff bold",
-    })
+    style = Style.from_dict(
+        {
+            "title": "bg:#005f87 #ffffff bold",
+            "status": "bg:#444444 #ffff87",
+            "cursor": "bg:#005faf #ffff00 bold",
+            "item": "",
+            "popup": "bg:#aa0000 #ffffff bold",
+        }
+    )
 
     app: Application = Application(
         layout=layout,
@@ -864,6 +1210,8 @@ def triage_mailbox(
     settings: SparkCliSettings,
     mailbox: MailboxConfig,
     viewport_rows: int | None = None,
+    *,
+    db_path: Path | None = None,
 ) -> None:
     """Run the interactive triage TUI for one mailbox.
 
@@ -873,11 +1221,46 @@ def triage_mailbox(
         settings: full sparkcli config (used for adapter init).
         mailbox: which mailbox to triage.
         viewport_rows: override config's triage.viewport_rows.
+        db_path: state.db path for Pennylane idempotence (D-06) + push persistence.
+            When None, Pennylane push is still functional but idempotence and
+            partial-failure persistence are skipped.
     """
     adapter = HimalayaAdapter(settings)
     folder = mailbox.gmail_archive_folder
     rows = viewport_rows or settings.triage.viewport_rows
 
+    # Plan 05-03 / Pitfall 4: build sink ONCE at entry, close in `finally`.
+    # `make_sink` dispatches to NoopSinkAdapter when the mailbox has no
+    # `pennylane_token_source`; the `p` keybind handles that case via D-11.
+    sink = make_sink(mailbox, settings.pennylane)
+    try:
+        _triage_mailbox_loop(
+            settings=settings,
+            mailbox=mailbox,
+            adapter=adapter,
+            sink=sink,
+            db_path=db_path,
+            folder=folder,
+            rows=rows,
+        )
+    finally:
+        try:
+            sink.close()
+        except Exception:  # noqa: BLE001 — close() must NEVER mask the original exception
+            pass
+
+
+def _triage_mailbox_loop(
+    *,
+    settings: SparkCliSettings,
+    mailbox: MailboxConfig,
+    adapter: HimalayaAdapter,
+    sink,  # InvoiceSinkAdapter
+    db_path: Path | None,
+    folder: str,
+    rows: int,
+) -> None:
+    """Inner triage loop — extracted so `triage_mailbox` can wrap it in try/finally."""
     while True:
         typer.echo(f"\n◆ Fetch [{mailbox.name}] — INBOX …")
         envelopes = _fetch_envelopes(adapter, mailbox)
@@ -905,12 +1288,18 @@ def triage_mailbox(
         def _read_current(idx: int) -> str | None:
             return adapter.read_message_body(envelopes[idx])
 
-        triage_dl_root = Path(str(settings.output.root)).expanduser() if settings.output.root else None
+        triage_dl_root = (
+            Path(str(settings.output.root)).expanduser()
+            if settings.output.root
+            else None
+        )
         # ZIPs left on disk pending user y/n decision. Keyed by message_id (stable across
         # row deletions) so reindex after `e` is not required.
         pending_zips: dict[str, tuple[list[Path], Path]] = {}
 
-        def _download_current(idx: int, full: bool) -> tuple[bool, str, list[str] | None]:
+        def _download_current(
+            idx: int, full: bool
+        ) -> tuple[bool, str, list[str] | None]:
             if triage_dl_root is None:
                 return False, "output.root non configuré", None
             dest = triage_dl_root / mailbox.name
@@ -956,6 +1345,38 @@ def triage_mailbox(
             items[idx] = _format_envelope(env, downloaded=True)
             return True, ", ".join(p.name for p in extracted)
 
+        # Plan 05-03 — build the Pennylane push closure ONCE per fetch (envelopes
+        # / items / output_root are stable across the menu lifecycle). The closure
+        # captures `sink` (built once per triage_mailbox invocation) so multiple
+        # `p` presses share a single httpx.Client connection pool (Pitfall 4).
+        _push_current_cb: Callable[[int, bool], tuple[bool, str]] | None
+        if isinstance(sink, NoopSinkAdapter):
+            _push_current_cb = None  # D-11 path — TUI surfaces no-sink message
+        elif triage_dl_root is None:
+            _push_current_cb = None  # no output dir → PDF push path unresolvable
+        else:
+            _base_push = _make_push_current(
+                sink=sink,
+                db_path=db_path,
+                envelopes_by_idx=envelopes,
+                output_root=triage_dl_root,
+                mailbox_name=mailbox.name,
+            )
+
+            def _push_current_wrap(idx: int, is_bulk: bool) -> tuple[bool, str]:
+                """Update items[idx] rendering on push success (✅✅)."""
+                ok, msg = _base_push(idx, is_bulk)
+                if ok and 0 <= idx < len(items):
+                    try:
+                        items[idx] = _format_envelope(
+                            envelopes[idx], downloaded=True, pushed=True
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                return ok, msg
+
+            _push_current_cb = _push_current_wrap
+
         result = _run_triage_menu(
             items,
             title,
@@ -964,6 +1385,8 @@ def triage_mailbox(
             on_read_current=_read_current,
             on_download_current=_download_current,
             on_zip_confirm=_zip_confirm,
+            on_push_current=_push_current_cb,
+            bulk_push_workers=settings.pennylane.bulk_push_workers,
         )
 
         if result.action == "refresh":
@@ -1049,11 +1472,20 @@ def _resolve_download_dest(settings: SparkCliSettings) -> Path:
             typer.secho(f"  → cannot create {dest} ({exc})", fg=typer.colors.YELLOW)
 
 
-def grab_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
+def grab_mailbox(
+    settings: SparkCliSettings,
+    mailbox: MailboxConfig,
+    *,
+    db_path: Path | None = None,
+) -> None:
     """Interactive TUI: pick emails, download their attachments, archive after success.
 
     Files are written under `<dest>/<mailbox_name>/` with their original filenames.
     Subdir per mailbox prevents collisions across accounts.
+
+    Args:
+        db_path: state.db path for Pennylane idempotence (D-06) — same wiring as
+            ``triage_mailbox``.
     """
     adapter = HimalayaAdapter(settings)
     folder = mailbox.gmail_archive_folder
@@ -1063,6 +1495,40 @@ def grab_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
     mailbox_dest = base_dest / mailbox.name
     mailbox_dest.mkdir(parents=True, exist_ok=True)
 
+    # Plan 05-03 / Pitfall 4: same sink-lifecycle pattern as triage_mailbox.
+    sink = make_sink(mailbox, settings.pennylane)
+    try:
+        _grab_mailbox_loop(
+            settings=settings,
+            mailbox=mailbox,
+            adapter=adapter,
+            sink=sink,
+            db_path=db_path,
+            folder=folder,
+            rows=rows,
+            base_dest=base_dest,
+            mailbox_dest=mailbox_dest,
+        )
+    finally:
+        try:
+            sink.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _grab_mailbox_loop(
+    *,
+    settings: SparkCliSettings,
+    mailbox: MailboxConfig,
+    adapter: HimalayaAdapter,
+    sink,  # InvoiceSinkAdapter
+    db_path: Path | None,
+    folder: str,
+    rows: int,
+    base_dest: Path,
+    mailbox_dest: Path,
+) -> None:
+    """Inner grab loop — extracted so `grab_mailbox` can wrap it in try/finally."""
     while True:
         typer.echo(f"\n◆ Fetch [{mailbox.name}] — INBOX …")
         envelopes = _fetch_envelopes(adapter, mailbox)
@@ -1100,7 +1566,9 @@ def grab_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
 
         pending_zips: dict[str, tuple[list[Path], Path]] = {}
 
-        def _download_current(idx: int, full: bool) -> tuple[bool, str, list[str] | None]:
+        def _download_current(
+            idx: int, full: bool
+        ) -> tuple[bool, str, list[str] | None]:
             env = envelopes[idx]
             try:
                 if full:
@@ -1139,6 +1607,32 @@ def grab_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
             items[idx] = _format_envelope(env, downloaded=True)
             return True, ", ".join(p.name for p in extracted)
 
+        # Plan 05-03 — wire Pennylane push (same shape as triage_mailbox).
+        _push_current_cb: Callable[[int, bool], tuple[bool, str]] | None
+        if isinstance(sink, NoopSinkAdapter):
+            _push_current_cb = None  # D-11
+        else:
+            _base_push = _make_push_current(
+                sink=sink,
+                db_path=db_path,
+                envelopes_by_idx=envelopes,
+                output_root=base_dest,
+                mailbox_name=mailbox.name,
+            )
+
+            def _push_current_wrap(idx: int, is_bulk: bool) -> tuple[bool, str]:
+                ok, msg = _base_push(idx, is_bulk)
+                if ok and 0 <= idx < len(items):
+                    try:
+                        items[idx] = _format_envelope(
+                            envelopes[idx], downloaded=True, pushed=True
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                return ok, msg
+
+            _push_current_cb = _push_current_wrap
+
         result = _run_triage_menu(
             items,
             title,
@@ -1147,6 +1641,8 @@ def grab_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
             on_read_current=_read_current,
             on_download_current=_download_current,
             on_zip_confirm=_zip_confirm,
+            on_push_current=_push_current_cb,
+            bulk_push_workers=settings.pennylane.bulk_push_workers,
         )
 
         if result.action == "refresh":
@@ -1164,7 +1660,9 @@ def grab_mailbox(settings: SparkCliSettings, mailbox: MailboxConfig) -> None:
             f"{len(selected_envelopes)} email(s) → {mailbox_dest}  (pool={PARALLEL_WORKERS})"
         )
 
-        def _grab_one(env: EmailEnvelope) -> tuple[EmailEnvelope, str | None, str | None, list[Path]]:
+        def _grab_one(
+            env: EmailEnvelope,
+        ) -> tuple[EmailEnvelope, str | None, str | None, list[Path]]:
             """Download then archive. Returns (env, dl_err, arc_err, downloaded_paths)."""
             try:
                 downloaded = _download_and_rename(adapter, env, mailbox_dest)
