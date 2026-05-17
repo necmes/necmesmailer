@@ -5,6 +5,7 @@ RED phase: all tests will fail until src/sparkcli/setup.py + cli.py wiring are i
 
 from __future__ import annotations
 
+import json
 import stat
 import tomllib
 from pathlib import Path
@@ -307,12 +308,11 @@ def test_add_keyring_invokes_security_with_correct_argv(tmp_path: Path) -> None:
         )
     assert result.exit_code == 0, result.output
 
-    # Verify subprocess.run was called with the expected argv (list, no shell=True)
-    mock_run.assert_called_once()
-    call_args = mock_run.call_args
-    # First positional arg is the command list
-    cmd = call_args.args[0] if call_args.args else call_args.kwargs.get("args")
-    assert cmd == [
+    # Verify subprocess.run was called with the expected `security` argv (list,
+    # no shell=True). After the security call, `add_mailbox` also probes Himalaya
+    # via subprocess.run to auto-detect the locale-correct Gmail archive folder,
+    # so we filter the call list rather than asserting a single call.
+    expected_security_cmd = [
         "security",
         "add-generic-password",
         "-s",
@@ -323,8 +323,17 @@ def test_add_keyring_invokes_security_with_correct_argv(tmp_path: Path) -> None:
         "abcdefghijklmnop",
         "-U",
     ]
-    # shell=True must never be used
-    assert call_args.kwargs.get("shell", False) is False
+    security_calls = [
+        c
+        for c in mock_run.call_args_list
+        if (c.args[0] if c.args else c.kwargs.get("args")) == expected_security_cmd
+    ]
+    assert len(security_calls) == 1, (
+        f"Expected exactly one security call, got: {mock_run.call_args_list}"
+    )
+    # shell=True must never be used on ANY subprocess.run call
+    for c in mock_run.call_args_list:
+        assert c.kwargs.get("shell", False) is False
 
 
 def test_add_env_appends_to_env_file_with_chmod_600(tmp_path: Path) -> None:
@@ -412,7 +421,10 @@ def test_add_french_locale_sets_archive_folder_tous_les_messages(
     cfg = tmp_path / "config.toml"
     runner.invoke(app, ["init", "--config", str(cfg)])
 
-    with patch("sparkcli.setup.write_himalaya_config"):
+    with patch("sparkcli.setup.write_himalaya_config"), patch(
+        "sparkcli.setup._detect_gmail_archive_folder",
+        return_value=None,  # detector fails → placeholder kept (set by --french-locale)
+    ):
         result = runner.invoke(
             app,
             [
@@ -437,6 +449,155 @@ def test_add_french_locale_sets_archive_folder_tous_les_messages(
     parsed = tomllib.loads(content)
     mb = parsed["mailboxes"][0]
     assert mb["gmail_archive_folder"] == "[Gmail]/Tous les messages"
+
+
+def test_add_auto_detects_fr_archive_folder_via_himalaya(tmp_path: Path) -> None:
+    """add auto-detects '[Gmail]/Tous les messages' from himalaya folder list JSON.
+
+    Mock `_detect_gmail_archive_folder` to simulate a French Gmail account: the
+    `\\All`-flagged folder is `[Gmail]/Tous les messages`. Even without
+    `--french-locale`, the TOML should land on the FR name.
+    """
+    cfg = tmp_path / "config.toml"
+    runner.invoke(app, ["init", "--config", str(cfg)])
+
+    with patch("sparkcli.setup.write_himalaya_config"), patch(
+        "sparkcli.setup._detect_gmail_archive_folder",
+        return_value="[Gmail]/Tous les messages",
+    ):
+        result = runner.invoke(
+            app,
+            [
+                "add",
+                "--config",
+                str(cfg),
+                "--name",
+                "boite1",
+                "--email",
+                "alice@gmail.com",
+                "--password",
+                "abcdefghijklmnop",
+                "--source",
+                "env",
+                # NO --french-locale flag — relying on auto-detect
+            ],
+            input="n\n",
+        )
+    assert result.exit_code == 0, result.output
+
+    content = cfg.read_text(encoding="utf-8")
+    parsed = tomllib.loads(content)
+    mb = parsed["mailboxes"][0]
+    assert mb["gmail_archive_folder"] == "[Gmail]/Tous les messages"
+
+
+def test_add_auto_detect_fallback_when_probe_fails(tmp_path: Path) -> None:
+    """When himalaya probe returns None, the default '[Gmail]/All Mail' is kept."""
+    cfg = tmp_path / "config.toml"
+    runner.invoke(app, ["init", "--config", str(cfg)])
+
+    with patch("sparkcli.setup.write_himalaya_config"), patch(
+        "sparkcli.setup._detect_gmail_archive_folder", return_value=None
+    ):
+        result = runner.invoke(
+            app,
+            [
+                "add",
+                "--config",
+                str(cfg),
+                "--name",
+                "boite1",
+                "--email",
+                "alice@gmail.com",
+                "--password",
+                "abcdefghijklmnop",
+                "--source",
+                "env",
+            ],
+            input="n\n",
+        )
+    assert result.exit_code == 0, result.output
+
+    content = cfg.read_text(encoding="utf-8")
+    parsed = tomllib.loads(content)
+    mb = parsed["mailboxes"][0]
+    assert mb["gmail_archive_folder"] == "[Gmail]/All Mail"
+
+
+def test_detect_gmail_archive_folder_parses_himalaya_json(tmp_path: Path) -> None:
+    """_detect_gmail_archive_folder finds the `\\All`-flagged folder in JSON output."""
+    from sparkcli.setup import _detect_gmail_archive_folder
+
+    himalaya_cfg = tmp_path / "himalaya.toml"
+    himalaya_cfg.write_text("# placeholder\n", encoding="utf-8")
+
+    # Simulate Himalaya 1.x JSON shape: list of {name, desc}
+    fake_output = json.dumps(
+        [
+            {"name": "INBOX", "desc": "\\HasNoChildren"},
+            {"name": "[Gmail]/Tous les messages", "desc": "\\All, \\HasNoChildren"},
+            {"name": "[Gmail]/Brouillons", "desc": "\\Drafts, \\HasNoChildren"},
+        ]
+    )
+    with patch("sparkcli.setup.subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(
+            returncode=0, stdout=fake_output, stderr=""
+        )
+        result = _detect_gmail_archive_folder(himalaya_cfg, "perso")
+
+    assert result == "[Gmail]/Tous les messages"
+    # Verify subprocess argv shape (no shell=True, list argv, stdin DEVNULL)
+    call = mock_run.call_args
+    cmd = call.args[0]
+    assert cmd[0] == "himalaya"
+    assert "--config" in cmd and "folder" in cmd and "list" in cmd
+    assert "-a" in cmd and "perso" in cmd
+    assert "--output" in cmd and "json" in cmd
+    assert call.kwargs.get("shell", False) is False
+
+
+def test_detect_gmail_archive_folder_returns_none_on_subprocess_error(
+    tmp_path: Path,
+) -> None:
+    """_detect_gmail_archive_folder returns None when himalaya is unreachable."""
+    from sparkcli.setup import _detect_gmail_archive_folder
+
+    himalaya_cfg = tmp_path / "himalaya.toml"
+    himalaya_cfg.write_text("# placeholder\n", encoding="utf-8")
+
+    with patch("sparkcli.setup.subprocess.run") as mock_run:
+        mock_run.side_effect = FileNotFoundError("himalaya not installed")
+        assert _detect_gmail_archive_folder(himalaya_cfg, "perso") is None
+
+    with patch("sparkcli.setup.subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(returncode=1, stdout="", stderr="boom")
+        assert _detect_gmail_archive_folder(himalaya_cfg, "perso") is None
+
+    with patch("sparkcli.setup.subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(returncode=0, stdout="not json", stderr="")
+        assert _detect_gmail_archive_folder(himalaya_cfg, "perso") is None
+
+
+def test_detect_gmail_archive_folder_returns_none_when_no_all_flag(
+    tmp_path: Path,
+) -> None:
+    """When the JSON has no folder with `\\All`, return None (don't guess)."""
+    from sparkcli.setup import _detect_gmail_archive_folder
+
+    himalaya_cfg = tmp_path / "himalaya.toml"
+    himalaya_cfg.write_text("# placeholder\n", encoding="utf-8")
+
+    fake_output = json.dumps(
+        [
+            {"name": "INBOX", "desc": "\\HasNoChildren"},
+            {"name": "[Gmail]/Trash", "desc": "\\Trash, \\HasNoChildren"},
+        ]
+    )
+    with patch("sparkcli.setup.subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(
+            returncode=0, stdout=fake_output, stderr=""
+        )
+        assert _detect_gmail_archive_folder(himalaya_cfg, "perso") is None
 
 
 # ---------------------------------------------------------------------------

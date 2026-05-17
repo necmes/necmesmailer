@@ -275,6 +275,25 @@ def add(
         fg=typer.colors.GREEN,
     )
 
+    # Surface the detected Gmail archive folder so the user knows which locale
+    # `add_mailbox` resolved to (e.g. EN `[Gmail]/All Mail` vs FR `[Gmail]/Tous
+    # les messages`). The probe is best-effort; if it failed, the placeholder
+    # value remains and the user can edit config.toml manually.
+    try:
+        from sparkcli.config import load_settings
+
+        reloaded = load_settings(cfg_path)
+        for mb in reloaded.mailboxes:
+            if mb.name == name:
+                typer.secho(
+                    f"sparkcli: archive folder for '{name}' = "
+                    f"'{mb.gmail_archive_folder}' (auto-detected).",
+                    fg=typer.colors.BLUE,
+                )
+                break
+    except Exception:  # noqa: BLE001 — purely informational, don't break the flow
+        pass
+
     # D-08: optional Pennylane prompt after a successful Gmail add.
     _run_pennylane_attach_prompt(cfg_path, name)
 

@@ -6,6 +6,7 @@ No shell=True anywhere: subprocess calls use list argv only.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -226,6 +227,105 @@ def _write_toml_with_mailbox(config_path: Path, new_mailbox: dict) -> None:
     config_path.write_text(existing_text + block_text, encoding="utf-8")
 
 
+def _detect_gmail_archive_folder(
+    himalaya_config_path: Path, mailbox_name: str
+) -> str | None:
+    """Probe Gmail via Himalaya for the locale-correct All Mail folder name.
+
+    Runs `himalaya folder list --output json -a <mailbox>` and returns the name
+    of the folder whose IMAP attributes include the `\\All` flag. Gmail exposes
+    this folder under different names per locale:
+    - EN: `[Gmail]/All Mail`
+    - FR: `[Gmail]/Tous les messages`
+    - DE: `[Gmail]/Alle Nachrichten`
+    - ES: `[Gmail]/Todos`
+    - etc.
+
+    Returns the detected name, or None if the probe fails (subprocess error,
+    JSON parse error, no `\\All` folder, network unreachable, etc.). Callers
+    fall back to a sensible default when None is returned.
+
+    No shell=True; list argv only (T-04-02-02).
+    """
+    cmd = [
+        "himalaya",
+        "--config",
+        str(himalaya_config_path.expanduser()),
+        "folder",
+        "list",
+        "-a",
+        mailbox_name,
+        "--output",
+        "json",
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return None
+    # Himalaya 1.x JSON shape: list of {name, desc} where desc holds IMAP attrs
+    # as a comma-joined string (e.g. "\\All, \\HasNoChildren"). Future versions
+    # may use a `flags` or `attributes` key — be defensive across both shapes.
+    if not isinstance(payload, list):
+        return None
+    for f in payload:
+        if not isinstance(f, dict):
+            continue
+        name = f.get("name")
+        if not isinstance(name, str):
+            continue
+        # Look at all string-shaped fields that could hold IMAP attributes.
+        haystack_parts: list[str] = []
+        for key in ("desc", "flags", "attributes", "attrs"):
+            v = f.get(key)
+            if isinstance(v, str):
+                haystack_parts.append(v)
+            elif isinstance(v, list):
+                haystack_parts.extend(str(x) for x in v)
+        haystack = " ".join(haystack_parts)
+        if "\\All" in haystack:
+            return name
+    return None
+
+
+def _rewrite_archive_folder_for_last_mailbox(
+    config_path: Path, new_folder: str
+) -> None:
+    """Rewrite the `gmail_archive_folder` line in the LAST `[[mailboxes]]` block.
+
+    Called by `add_mailbox` after the new mailbox block has been appended and
+    the actual archive folder name was empirically detected. The new block is
+    always at the end of the file (append-only writer in `_write_toml_with_mailbox`),
+    so we locate the LAST `[[mailboxes]]` marker and substitute the field within
+    that trailing block only — leaving earlier mailboxes untouched.
+    """
+    text = config_path.read_text(encoding="utf-8")
+    last_idx = text.rfind("[[mailboxes]]")
+    if last_idx < 0:
+        return
+    head = text[:last_idx]
+    tail = text[last_idx:]
+    new_tail, n = re.subn(
+        r'gmail_archive_folder = "[^"]*"',
+        f'gmail_archive_folder = "{new_folder}"',
+        tail,
+        count=1,
+    )
+    if n:
+        config_path.write_text(head + new_tail, encoding="utf-8")
+
+
 def add_mailbox(
     config_path: Path,
     *,
@@ -293,6 +393,17 @@ def add_mailbox(
 
     settings = load_settings(resolved)
     write_himalaya_config(settings)
+
+    # Auto-detect the locale-correct Gmail All Mail folder name. Gmail exposes
+    # the all-messages folder under different names per locale (FR, DE, ES, …).
+    # Probe via `himalaya folder list` and substitute the placeholder set above
+    # with the empirically-detected name. On failure, keep whatever the
+    # placeholder is (the explicit `french_locale=True` path remains honored).
+    detected = _detect_gmail_archive_folder(settings.himalaya_config_path, name)
+    if detected and detected != archive_folder:
+        _rewrite_archive_folder_for_last_mailbox(resolved, detected)
+        # Reload so the returned SparkCliSettings reflects the corrected folder.
+        settings = load_settings(resolved)
 
     return len(settings.mailboxes)
 
