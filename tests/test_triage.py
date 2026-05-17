@@ -829,28 +829,21 @@ def _seed_classified_row(
     mailbox_name: str = "boite1",
     pdf_sha256: str = "a" * 64,
 ) -> None:
-    """Seed a state.db with a `classified` row so mark_pushed_pennylane can UPDATE it."""
-    from sparkcli.llm.types import InvoiceMetadata
-    from sparkcli.state import init_db, mark_classified
+    """Seed a state.db row that `mark_pushed_pennylane` can later UPDATE.
+
+    Originally used `mark_classified` to seed an LLM-classified row; that helper
+    was removed when the LLM auto pipeline was purged. `mark_downloaded` is
+    equivalent at the row-shape level for Pennylane push purposes — the Phase 5
+    helpers only need a row to UPDATE, not its classification fields.
+    """
+    from sparkcli.state import init_db, mark_downloaded
 
     init_db(db_path)
-    metadata = InvoiceMetadata(
-        is_invoice=True,
-        document_type="invoice",
-        company_raw="Acme SAS",
-        company_normalized="Acme",
-        invoice_date="2026-05-15",
-        raw_date="15/05/2026",
-        date_ambiguous=False,
-        confidence=0.95,
-        reasoning="test",
-    )
-    mark_classified(
+    mark_downloaded(
         db_path,
         message_id=message_id,
         mailbox_name=mailbox_name,
         pdf_sha256=pdf_sha256,
-        metadata=metadata,
     )
 
 

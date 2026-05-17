@@ -1,29 +1,21 @@
-"""sparkcli SQLite state DB bootstrap — processed_emails table + indexes."""
+"""sparkcli SQLite state DB bootstrap — processed_emails table + indexes.
+
+Only the helpers used by the current code paths (TUI `run` + Pennylane sink + idempotence)
+are kept here. The Phase 4 LLM-pipeline helpers (`mark_classified`, `mark_unanalyzable`,
+`mark_filed`, `mark_archived`, `mark_rejected`, `mark_archive_pending`, `mark_error`,
+`list_archive_pending`, `ArchivePendingRow`) and their corresponding `StatusLiteral` values
+were removed when the old `sparkcli run` pipeline was deleted. The schema and its
+idempotent ALTER TABLE migrations remain intact so pre-existing DBs from before the purge
+still load without errors — the orphaned columns sit unused but cause no harm.
+"""
 
 from __future__ import annotations
 
 import sqlite3
 from contextlib import contextmanager
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterator, Literal
-
-if TYPE_CHECKING:
-    from sparkcli.llm.types import InvoiceMetadata
-
-StatusLiteral = Literal[
-    "pending",
-    "downloaded",  # Phase 2 — recorded after PDF download + SHA-256
-    "classified",  # Phase 3 — LLM completed, awaiting Phase 4 user validation
-    "unanalyzable",  # Phase 3 — image-only PDF, skipped pre-LLM
-    "validated",
-    "filed",  # Phase 4 — file written to disk
-    "archived",  # Phase 4 — file on disk AND Gmail archived
-    "archived_pending",  # Phase 4 — file on disk but Gmail move failed (will retry)
-    "rejected",  # Phase 4 — user rejected at validation gate
-    "error",
-]
+from typing import Iterator
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS processed_emails (
@@ -179,91 +171,6 @@ def is_duplicate_pdf(db_path: Path, sha256: str) -> bool:
         return row is not None
 
 
-def mark_classified(
-    db_path: Path,
-    message_id: str,
-    mailbox_name: str,
-    pdf_sha256: str,
-    metadata: "InvoiceMetadata",
-    himalaya_id: str | None = None,
-) -> None:
-    """Insert (or replace) a row marking the email as classified by the LLM.
-
-    Maps InvoiceMetadata fields to DB columns:
-    - is_invoice       → INTEGER (1/0)
-    - document_type    → TEXT
-    - company          → metadata.company_normalized (company_raw NOT persisted in v1)
-    - invoice_date     → metadata.invoice_date (str or NULL)
-    - date_ambiguous   → INTEGER (1/0)
-    - confidence       → REAL
-    - reasoning        → TEXT
-    - classified_at    → UTC ISO timestamp
-    - himalaya_id      → IMAP UID used by himalaya message move (Phase 4)
-    - status           → 'classified'
-
-    All SQL parameters use ? placeholders — no f-string / % interpolation (T-03-02-01).
-    INSERT OR REPLACE makes the operation idempotent on reruns.
-    """
-    now = datetime.now(tz=timezone.utc).isoformat()
-    with get_connection(db_path) as conn:
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO processed_emails
-                (message_id, mailbox_name, pdf_sha256,
-                 is_invoice, document_type, company, invoice_date,
-                 date_ambiguous, confidence, reasoning, classified_at,
-                 himalaya_id,
-                 status, attempts, processed_at)
-            VALUES (?, ?, ?,
-                    ?, ?, ?, ?,
-                    ?, ?, ?, ?,
-                    ?,
-                    'classified', 1, ?)
-            """,
-            (
-                message_id,
-                mailbox_name,
-                pdf_sha256,
-                int(metadata.is_invoice),
-                metadata.document_type,
-                metadata.company_normalized,
-                metadata.invoice_date,
-                int(metadata.date_ambiguous),
-                metadata.confidence,
-                metadata.reasoning,
-                now,
-                himalaya_id,
-                now,
-            ),
-        )
-
-
-def mark_unanalyzable(
-    db_path: Path,
-    message_id: str,
-    mailbox_name: str,
-    pdf_sha256: str,
-) -> None:
-    """Insert (or replace) a row marking the email PDF as unanalyzable (image-only gate).
-
-    Records status='unanalyzable' and classified_at=now; all LLM classification
-    columns remain NULL. Ensures the email is not retried on subsequent runs
-    (STATE-02 idempotency).
-    """
-    now = datetime.now(tz=timezone.utc).isoformat()
-    with get_connection(db_path) as conn:
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO processed_emails
-                (message_id, mailbox_name, pdf_sha256,
-                 classified_at, status, attempts, processed_at)
-            VALUES (?, ?, ?,
-                    ?, 'unanalyzable', 1, ?)
-            """,
-            (message_id, mailbox_name, pdf_sha256, now, now),
-        )
-
-
 def mark_downloaded(
     db_path: Path,
     message_id: str,
@@ -291,92 +198,6 @@ def mark_downloaded(
 # ---------------------------------------------------------------------------
 # Phase 4: ArchivePendingRow + new mark_* helpers + list_archive_pending
 # ---------------------------------------------------------------------------
-
-
-@dataclass
-class ArchivePendingRow:
-    """One row from list_archive_pending — used by the retry pass in runner.py."""
-
-    message_id: str
-    mailbox_name: str
-    himalaya_id: str | None
-    file_path: str | None
-    attempts: int
-    last_error: str | None
-
-
-def mark_filed(db_path: Path, message_id: str, file_path: Path) -> None:
-    """Set status='filed' and file_path=str(file_path).
-
-    The row must already exist (created by mark_classified). Raises ValueError
-    if no row exists — this indicates a programming error in the call site.
-
-    All SQL uses ? placeholders (T-04-02-01).
-    """
-    now = datetime.now(tz=timezone.utc).isoformat()
-    with get_connection(db_path) as conn:
-        cur = conn.execute(
-            "UPDATE processed_emails SET status=?, file_path=?, processed_at=? WHERE message_id=?",
-            ("filed", str(file_path), now, message_id),
-        )
-        if cur.rowcount == 0:
-            raise ValueError(f"mark_filed: no row for message_id={message_id!r}")
-
-
-def mark_archived(db_path: Path, message_id: str) -> None:
-    """Terminal state: file on disk AND email archived in Gmail.
-
-    Sets status='archived' and archived_at=now.
-    All SQL uses ? placeholders (T-04-02-01).
-    """
-    now = datetime.now(tz=timezone.utc).isoformat()
-    with get_connection(db_path) as conn:
-        conn.execute(
-            "UPDATE processed_emails SET status=?, archived_at=?, processed_at=? WHERE message_id=?",
-            ("archived", now, now, message_id),
-        )
-
-
-def mark_rejected(
-    db_path: Path, message_id: str, reason: str = "user_rejected"
-) -> None:
-    """Set status='rejected' with a reason stored in last_error.
-
-    All SQL uses ? placeholders (T-04-02-01).
-    """
-    now = datetime.now(tz=timezone.utc).isoformat()
-    with get_connection(db_path) as conn:
-        conn.execute(
-            "UPDATE processed_emails SET status=?, last_error=?, processed_at=? WHERE message_id=?",
-            ("rejected", reason[:500], now, message_id),
-        )
-
-
-def mark_archive_pending(db_path: Path, message_id: str, error: str) -> None:
-    """File is on disk but Gmail move failed — will retry next run.
-
-    Increments attempts counter. Error truncated to 500 chars to avoid DoS.
-    All SQL uses ? placeholders (T-04-02-01).
-    """
-    now = datetime.now(tz=timezone.utc).isoformat()
-    with get_connection(db_path) as conn:
-        conn.execute(
-            "UPDATE processed_emails SET status=?, last_error=?, attempts=attempts+1, processed_at=? WHERE message_id=?",
-            ("archived_pending", error[:500], now, message_id),
-        )
-
-
-def mark_error(db_path: Path, message_id: str, error: str) -> None:
-    """Mark row as error (file archive failure, unrecoverable).
-
-    All SQL uses ? placeholders (T-04-02-01).
-    """
-    now = datetime.now(tz=timezone.utc).isoformat()
-    with get_connection(db_path) as conn:
-        conn.execute(
-            "UPDATE processed_emails SET status=?, last_error=?, processed_at=? WHERE message_id=?",
-            ("error", error[:500], now, message_id),
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -485,33 +306,3 @@ def is_pushed_pennylane(
         return row is not None
 
 
-def list_archive_pending(db_path: Path) -> list[ArchivePendingRow]:
-    """Return archived_pending rows that still have retry budget (attempts < 5)
-    and a himalaya_id. Order: processed_at ASC (oldest first).
-
-    Threat T-04-02-05: attempts < 5 cap prevents chronic-failure DoS.
-    All SQL uses ? placeholders (T-04-02-01).
-    """
-    with get_connection(db_path) as conn:
-        rows = conn.execute(
-            """
-            SELECT message_id, mailbox_name, himalaya_id, file_path, attempts, last_error
-            FROM processed_emails
-            WHERE status = ?
-              AND himalaya_id IS NOT NULL
-              AND attempts < 5
-            ORDER BY processed_at ASC
-            """,
-            ("archived_pending",),
-        ).fetchall()
-        return [
-            ArchivePendingRow(
-                message_id=r["message_id"],
-                mailbox_name=r["mailbox_name"],
-                himalaya_id=r["himalaya_id"],
-                file_path=r["file_path"],
-                attempts=r["attempts"],
-                last_error=r["last_error"],
-            )
-            for r in rows
-        ]

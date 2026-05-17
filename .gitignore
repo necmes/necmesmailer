@@ -19,3 +19,4 @@ himalaya.toml
 
 # GSD planning (per config.json commit_docs=false)
 .planning/
+.coverage
