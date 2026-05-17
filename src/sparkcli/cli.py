@@ -1,4 +1,4 @@
-"""sparkcli CLI entry point — Typer app with --version, doctor (live), run, init-himalaya."""
+"""sparkcli CLI entry point — Typer app with --version, doctor (live), run (interactive TUI), init-himalaya."""
 
 from __future__ import annotations
 
@@ -12,15 +12,6 @@ from sparkcli import __version__
 from sparkcli.config import ConfigError, load_settings
 from sparkcli.doctor import render_report, run_all_checks
 from sparkcli.himalaya_config import write_himalaya_config
-from sparkcli.llm import LLMBackendError, OllamaUnavailableError
-from sparkcli.mail import MailAdapterError
-from sparkcli.runner import (
-    ClassifiedPdf,
-    RunResult,
-    UnknownMailboxError,
-    UserCancelledError,
-    run_pipeline,
-)
 from sparkcli.setup import (
     add_mailbox,
     add_pennylane_to_mailbox,
@@ -28,7 +19,7 @@ from sparkcli.setup import (
     mailbox_exists,
 )
 from sparkcli.state import init_db
-from sparkcli.triage import grab_mailbox, triage_mailbox
+from sparkcli.triage import triage_mailbox
 
 _NAME_RE = re.compile(r"^[a-z0-9_-]+$")
 _DEFAULT_CONFIG = Path("~/.config/sparkcli/config.toml")
@@ -437,8 +428,8 @@ def _pick_mailbox_interactive(mailboxes: list, allow_all: bool = True) -> str | 
         typer.secho("  → entrée invalide", fg=typer.colors.YELLOW)
 
 
-@app.command("triage")
-def triage(
+@app.command("run")
+def run(
     config: Annotated[
         Path | None,
         typer.Option("--config", "-c", help="Path to sparkcli config.toml."),
@@ -448,14 +439,22 @@ def triage(
         typer.Option(
             "--mailbox",
             "-m",
-            help="Mailbox to triage (skips interactive picker).",
+            help="Mailbox to run on (skips interactive picker).",
         ),
     ] = None,
 ) -> None:
-    """Interactive TUI: list INBOX emails, multi-select, archive to Gmail All Mail.
+    """Interactive TUI: list INBOX emails, multi-select, download PDFs, archive, push to Pennylane.
 
     Viewport rows configurable via `triage.viewport_rows` in config.toml (default 20).
-    Keybinds: ↑↓/jk navigate · space toggle · a all · n none · enter archive · r refresh · q quit.
+
+    Keybinds:
+    - ↑↓/jk navigate · space toggle · a all · n none
+    - r read email body · F5/c-r refresh · q/esc quit
+    - d  download PDF(s) of cursor row (d·d = remaining non-PDF). With selection = bulk DL.
+    - e  archive cursor row (or whole selection if any row is selected).
+    - p  push downloaded PDF(s) to Pennylane (with selection = bulk push). ZIP-only mails
+         prompt before extract.
+    - enter archive whole selection (legacy alias of `e` when selection non-empty).
     """
     settings = _load_settings_or_exit(config)
     if not settings.mailboxes:
@@ -466,7 +465,7 @@ def triage(
         )
         raise typer.Exit(2)
 
-    # Resolve which mailbox to triage
+    # Resolve which mailbox to run on
     chosen_name: str | None = mailbox
     if chosen_name is None:
         if len(settings.mailboxes) == 1:
@@ -476,7 +475,7 @@ def triage(
 
             if not sys.stdin.isatty():
                 typer.secho(
-                    "sparkcli: triage requires a TTY (or pass --mailbox <name>).",
+                    "sparkcli: run requires a TTY (or pass --mailbox <name>).",
                     fg=typer.colors.RED,
                     err=True,
                 )
@@ -493,65 +492,6 @@ def triage(
         raise typer.Exit(2)
 
     triage_mailbox(settings, target, db_path=settings.state_db_path)
-
-
-@app.command("grab")
-def grab(
-    config: Annotated[
-        Path | None,
-        typer.Option("--config", "-c", help="Path to sparkcli config.toml."),
-    ] = None,
-    mailbox: Annotated[
-        str | None,
-        typer.Option(
-            "--mailbox",
-            "-m",
-            help="Mailbox to grab from (skips interactive picker).",
-        ),
-    ] = None,
-) -> None:
-    """Interactive TUI: select INBOX emails → download their PDF attachments + archive.
-
-    Download path: settings.output.root in config.toml (default ~/Downloads).
-    If the configured path is empty or doesn't exist, prompts with autocomplete picker.
-
-    Keybinds: ↑↓/jk navigate · space toggle · a all · n none · enter download+archive · r refresh · q quit.
-    """
-    settings = _load_settings_or_exit(config)
-    if not settings.mailboxes:
-        typer.secho(
-            "sparkcli: no mailboxes configured. Run `sparkcli add` first.",
-            fg=typer.colors.RED,
-            err=True,
-        )
-        raise typer.Exit(2)
-
-    chosen_name: str | None = mailbox
-    if chosen_name is None:
-        if len(settings.mailboxes) == 1:
-            chosen_name = settings.mailboxes[0].name
-        else:
-            import sys
-
-            if not sys.stdin.isatty():
-                typer.secho(
-                    "sparkcli: grab requires a TTY (or pass --mailbox <name>).",
-                    fg=typer.colors.RED,
-                    err=True,
-                )
-                raise typer.Exit(2)
-            chosen_name = _pick_mailbox_interactive(settings.mailboxes, allow_all=False)
-
-    target = next((mb for mb in settings.mailboxes if mb.name == chosen_name), None)
-    if target is None:
-        typer.secho(
-            f"sparkcli: mailbox '{chosen_name}' not found in config.",
-            fg=typer.colors.RED,
-            err=True,
-        )
-        raise typer.Exit(2)
-
-    grab_mailbox(settings, target, db_path=settings.state_db_path)
 
 
 @app.command("mailboxes")
@@ -580,114 +520,6 @@ def mailboxes(
             f"  {i:>3}  {mb.name:<16}  {mb.email:<32}  "
             f"{mb.password_source:<14}  {mb.gmail_archive_folder}"
         )
-
-
-def _print_classification_table(result: RunResult) -> None:
-    """Render the dry-run classification table to stdout (Success Criterion #1)."""
-    entries: list[tuple[str, ClassifiedPdf]] = [
-        (mb.name, c) for mb in result.per_mailbox for c in mb.classified
-    ]
-    if not entries:
-        return
-    typer.echo("")
-    typer.echo("Classification (dry-run):")
-    typer.echo(
-        f"  {'#':>3}  {'mailbox':<14}  {'invoice':<7}  {'doc_type':<12}  "
-        f"{'company':<24}  {'date':<10}  {'amb':<3}  {'conf':<5}"
-    )
-    typer.echo("  " + "-" * 90)
-    for i, (mbname, c) in enumerate(entries, start=1):
-        md = c.metadata
-        typer.echo(
-            f"  {i:>3}  {mbname:<14}  "
-            f"{'YES' if md.is_invoice else 'no':<7}  "
-            f"{md.document_type:<12}  "
-            f"{(md.company_normalized or md.company_raw)[:24]:<24}  "
-            f"{(md.invoice_date or '?'):<10}  "
-            f"{'AMB' if md.date_ambiguous else '':<3}  "
-            f"{md.confidence:<5.2f}"
-        )
-
-
-@app.command("run")
-def run(
-    config: Annotated[
-        Path | None,
-        typer.Option("--config", "-c", help="Path to sparkcli config.toml."),
-    ] = None,
-    dry_run: Annotated[
-        bool,
-        typer.Option(
-            "--dryrun",
-            help="Fetch and download PDFs to /tmp/sparkcli but do not write to state DB.",
-        ),
-    ] = False,
-    mailbox: Annotated[
-        str | None,
-        typer.Option(
-            "--mailbox",
-            "-m",
-            help="Limit run to a single mailbox by name (matches config.toml [[mailboxes]] name).",
-        ),
-    ] = None,
-) -> None:
-    """Fetch INBOX emails with PDF attachments, download to /tmp/sparkcli, dedup, optionally record state.
-
-    Phase 2 scope: fetch + download + state. Phase 3 adds LLM classification; Phase 4 adds archival.
-    """
-    settings = _load_settings_or_exit(config)
-
-    # Interactive mailbox picker when no --mailbox flag, multiple mailboxes, and TTY available.
-    if mailbox is None and len(settings.mailboxes) > 1:
-        import sys
-
-        if sys.stdin.isatty():
-            mailbox = _pick_mailbox_interactive(settings.mailboxes)
-
-    try:
-        init_db(settings.state_db_path)
-    except OSError as e:
-        typer.secho(
-            f"sparkcli: cannot create state DB at {settings.state_db_path}: {e}",
-            fg=typer.colors.RED,
-            err=True,
-        )
-        raise typer.Exit(2) from None
-
-    try:
-        result: RunResult = run_pipeline(
-            settings,
-            dry_run=dry_run,
-            mailbox_filter=mailbox,
-        )
-    except UnknownMailboxError as e:
-        typer.secho(f"sparkcli: {e}", fg=typer.colors.RED, err=True)
-        raise typer.Exit(2) from None
-    except LLMBackendError as e:
-        # Pre-flight failure (Ollama down, model missing, Claude key invalid).
-        # Success Criterion #5: clear error, exit before IMAP work (run_pipeline guarantees this).
-        typer.secho(
-            f"sparkcli: LLM pre-flight failed: {e}", fg=typer.colors.RED, err=True
-        )
-        if isinstance(e, OllamaUnavailableError) and "ollama serve" not in str(e):
-            typer.secho(
-                "sparkcli: hint: start Ollama with 'ollama serve'",
-                fg=typer.colors.YELLOW,
-                err=True,
-            )
-        raise typer.Exit(1) from None
-    except UserCancelledError:
-        # CLI-05: user typed 'cancel' at validation gate → exit 3 (T-04-02-08: no traceback)
-        typer.secho("sparkcli: cancelled by user", fg=typer.colors.YELLOW, err=True)
-        raise typer.Exit(3) from None
-    except MailAdapterError as e:
-        typer.secho(f"sparkcli: mail adapter error: {e}", fg=typer.colors.RED, err=True)
-        raise typer.Exit(1) from None
-
-    if dry_run and result.success:
-        _print_classification_table(result)
-
-    raise typer.Exit(0 if result.success else 1)
 
 
 if __name__ == "__main__":

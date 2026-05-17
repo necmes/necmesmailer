@@ -44,7 +44,6 @@ from sparkcli.triage import (
     _handle_p_keypress,
     _make_push_current,
     _reindex_pushed_done,
-    grab_mailbox,
     triage_mailbox,
 )
 
@@ -1208,40 +1207,8 @@ class TestTriageMailboxSinkLifecycle:
         sink_mock.close.assert_called_once()
 
 
-class TestGrabMailboxSinkLifecycle:
-    """`grab_mailbox` builds `sink = make_sink(...)` ONCE and closes in finally."""
-
-    def test_builds_sink_once_at_entry(self, tmp_path: Path):
-        settings, mailbox = _settings_with_mailbox(tmp_path)
-        sink_mock = MagicMock(spec=NoopSinkAdapter)
-        with (
-            patch(
-                "sparkcli.triage.make_sink", return_value=sink_mock
-            ) as make_sink_mock,
-            patch("sparkcli.triage.HimalayaAdapter") as himalaya_mock,
-            patch(
-                "sparkcli.triage._resolve_download_dest", return_value=tmp_path / "dl"
-            ),
-        ):
-            himalaya_mock.return_value.list_inbox_envelopes.return_value = []
-            grab_mailbox(settings, mailbox, db_path=settings.state_db_path)
-
-        make_sink_mock.assert_called_once_with(mailbox, settings.pennylane)
-
-    def test_closes_sink_in_finally(self, tmp_path: Path):
-        settings, mailbox = _settings_with_mailbox(tmp_path)
-        sink_mock = MagicMock(spec=NoopSinkAdapter)
-        with (
-            patch("sparkcli.triage.make_sink", return_value=sink_mock),
-            patch("sparkcli.triage.HimalayaAdapter") as himalaya_mock,
-            patch(
-                "sparkcli.triage._resolve_download_dest", return_value=tmp_path / "dl"
-            ),
-        ):
-            himalaya_mock.return_value.list_inbox_envelopes.return_value = []
-            grab_mailbox(settings, mailbox, db_path=settings.state_db_path)
-
-        sink_mock.close.assert_called_once()
+# grab_mailbox removed — CLI grab command deleted, triage renamed to `run`.
+# Sink lifecycle is still covered by TestTriageMailboxSinkLifecycle above.
 
 
 # ---------------------------------------------------------------------------
