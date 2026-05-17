@@ -16,6 +16,7 @@ from sparkcli.sink.adapter import (
     SinkConflictError,
     SinkPermissionError,
     SinkRateLimitError,
+    SinkSupplierNotFoundError,
     SinkTransportError,
     SinkValidationError,
 )
@@ -32,6 +33,7 @@ __all__ = [
     "SinkPermissionError",
     "SinkPushResult",
     "SinkRateLimitError",
+    "SinkSupplierNotFoundError",
     "SinkTransportError",
     "SinkValidationError",
     "make_sink",

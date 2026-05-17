@@ -68,6 +68,11 @@ class PennylaneConfig(BaseModel):
     # D-20: conservative pool size under the observed 25 req / 5s rate limit
     # (Wave-0 spike confirmed `ratelimit-limit: 25` on every response).
     bulk_push_workers: int = 4
+    # Phase 5 / Plan 05-02 default: invoice `deadline` is computed as
+    # `metadata.invoice_date + default_payment_terms_days` since sparkCli's
+    # LLM does not currently extract payment terms. Matches the French B2B
+    # Net30 convention. SPIKE-PAYLOAD-NOTES.md "Decision for Plan 05-02".
+    default_payment_terms_days: int = 30
 
 
 class OutputConfig(BaseModel):

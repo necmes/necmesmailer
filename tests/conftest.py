@@ -65,3 +65,32 @@ def text_pdf(tmp_path: Path) -> Path:
 def image_only_pdf(tmp_path: Path) -> Path:
     """Pytest fixture: minimal PDF with no text layer (image-only simulation)."""
     return _make_image_only_pdf(tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# Phase 5 / Plan 05-02 — Pennylane sink fixtures
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def pennylane_test_token() -> str:
+    """Distinct token string for token-never-leaks regression tests (T-05-01-01, T-05-02-03).
+
+    Used by every Pennylane test that asserts the token does NOT appear in
+    __repr__ / __str__ / error messages / stdout / stderr. Distinct enough that
+    a grep across the source tree returns ZERO matches outside the test files.
+    """
+    return "pnly-test-token-DO-NOT-LEAK"
+
+
+@pytest.fixture
+def mailbox_with_pennylane():
+    """Per-mailbox MailboxConfig with Pennylane env-source enabled."""
+    from sparkcli.config import MailboxConfig
+
+    return MailboxConfig(
+        name="boite1",
+        email="alice@gmail.com",
+        password_source="env",
+        pennylane_token_source="env",
+    )
