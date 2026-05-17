@@ -17,7 +17,19 @@ from typing import Literal
 
 import typer
 
-from sparkcli.config import SparkCliSettings
+from sparkcli.config import (
+    MailboxConfig,
+    PennylaneConfig,
+    SparkCliSettings,
+    get_mailbox_pennylane_token,
+)
+from sparkcli.sink.adapter import (
+    SinkAuthError,
+    SinkPermissionError,
+    SinkTransportError,
+    SinkValidationError,
+)
+from sparkcli.sink.pennylane import PennylaneSinkAdapter
 
 CheckStatus = Literal["pass", "fail", "skip"]
 
@@ -220,6 +232,107 @@ def check_imap_tls(host: str, port: int, label: str) -> DoctorCheck:
         )
 
 
+def check_pennylane(
+    mailbox: MailboxConfig, pennylane_cfg: PennylaneConfig
+) -> DoctorCheck:
+    """Probe Pennylane reachability + token validity via GET /me (D-22).
+
+    Phase 5 / Plan 05-02. Mirrors ``check_imap_tls`` per-mailbox naming pattern.
+
+    Returns:
+      - ``status="skip"`` when ``mailbox.pennylane_token_source is None``
+        (D-12 opt-in silent skip — Pennylane is opt-in per mailbox).
+      - ``status="fail"`` when ``token_source`` is set but the token resolves
+        to ``None`` (user must run ``sparkcli add <mailbox>`` again).
+      - ``status="fail"`` when ``pennylane_cfg.base_url`` is not HTTPS
+        (T-05-02-01 defense-in-depth — refuse to make the request).
+      - ``status="pass"`` on 200.
+      - ``status="fail"`` with French detail on 401 / 403 / network / unexpected.
+
+    Always calls ``adapter.close()`` in a ``finally`` to release the httpx.Client
+    (Pitfall 4 defense — applies even to short doctor probes).
+    """
+    name = f"Pennylane {mailbox.name}"
+    # 1. Opt-in skip
+    if mailbox.pennylane_token_source is None:
+        return DoctorCheck(
+            name=name,
+            status="skip",
+            detail="non configuré (utiliser : sparkcli add)",
+        )
+    # 2. Token missing
+    token = get_mailbox_pennylane_token(mailbox)
+    if token is None:
+        return DoctorCheck(
+            name=name,
+            status="fail",
+            detail=f"token introuvable (source : {mailbox.pennylane_token_source})",
+            hint=f"relancer : sparkcli add --name {mailbox.name}",
+        )
+    # 3. HTTPS guard (T-05-02-01 defense-in-depth)
+    if not pennylane_cfg.base_url.startswith("https://"):
+        return DoctorCheck(
+            name=name,
+            status="fail",
+            detail=f"base_url doit utiliser HTTPS, vu : {pennylane_cfg.base_url!r}",
+            hint="corriger settings.pennylane.base_url dans config.toml",
+        )
+    # 4. Build adapter, run health_check, map exceptions
+    try:
+        adapter = PennylaneSinkAdapter(
+            token=token,
+            base_url=pennylane_cfg.base_url,
+            mailbox_name=mailbox.name,
+        )
+    except ValueError as exc:
+        # Defensive — should be caught by the HTTPS guard above.
+        return DoctorCheck(
+            name=name,
+            status="fail",
+            detail=f"construction de l'adapter Pennylane impossible : {exc}",
+        )
+    try:
+        adapter.health_check()
+    except SinkAuthError:
+        return DoctorCheck(
+            name=name,
+            status="fail",
+            detail="token invalide (401)",
+            hint=(
+                "régénérer dans Pennylane > Management > Settings > "
+                "Connectivity > Developers"
+            ),
+        )
+    except SinkPermissionError:
+        return DoctorCheck(
+            name=name,
+            status="fail",
+            detail="accès refusé (403) — plan Essentiel ou supérieur requis ?",
+            hint="vérifier l'offre du compte Pennylane",
+        )
+    except SinkTransportError as exc:
+        return DoctorCheck(
+            name=name,
+            status="fail",
+            detail=f"Pennylane API injoignable : {exc}",
+            hint="vérifier la connectivité réseau et settings.pennylane.base_url",
+        )
+    except SinkValidationError as exc:
+        return DoctorCheck(
+            name=name,
+            status="fail",
+            detail=f"réponse inattendue : {exc}",
+        )
+    finally:
+        adapter.close()  # Pitfall 4 — release the httpx.Client
+
+    return DoctorCheck(
+        name=name,
+        status="pass",
+        detail=f"{pennylane_cfg.base_url} — token valide",
+    )
+
+
 def run_all_checks(settings: SparkCliSettings) -> list[DoctorCheck]:
     """Run all 5 check categories and return results.
 
@@ -229,6 +342,7 @@ def run_all_checks(settings: SparkCliSettings) -> list[DoctorCheck]:
     3. Ollama HTTP reachability
     4. Ollama vision model present
     5. IMAP TCP+TLS — one check per mailbox
+    6. Pennylane — one check per mailbox WITH ``pennylane_token_source`` set (D-12)
     """
     checks: list[DoctorCheck] = []
 
@@ -248,7 +362,16 @@ def run_all_checks(settings: SparkCliSettings) -> list[DoctorCheck]:
 
     # 5. IMAP TCP+TLS — one check per configured mailbox
     for mailbox in settings.mailboxes:
-        checks.append(check_imap_tls(mailbox.imap_host, mailbox.imap_port, mailbox.name))
+        checks.append(
+            check_imap_tls(mailbox.imap_host, mailbox.imap_port, mailbox.name)
+        )
+
+    # 6. Pennylane — one check per mailbox WITH pennylane_token_source set (D-12)
+    # Silent skip for opt-out mailboxes per D-12 (no DoctorCheck emitted at all).
+    for mailbox in settings.mailboxes:
+        if mailbox.pennylane_token_source is None:
+            continue
+        checks.append(check_pennylane(mailbox, settings.pennylane))
 
     return checks
 

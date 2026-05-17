@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import io
 import subprocess
 import urllib.error
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
 
 from sparkcli.config import load_settings
 from sparkcli.doctor import (
@@ -32,7 +30,10 @@ FIXTURE = Path("tests/fixtures/sample_config.toml")
 
 def test_check_himalaya_version_pass():
     proc = subprocess.CompletedProcess(
-        args=["himalaya", "--version"], returncode=0, stdout="himalaya 1.2.0\n", stderr=""
+        args=["himalaya", "--version"],
+        returncode=0,
+        stdout="himalaya 1.2.0\n",
+        stderr="",
     )
     with patch("subprocess.run", return_value=proc):
         result = check_himalaya_version()
@@ -157,8 +158,9 @@ def test_check_imap_tls_pass():
     mock_ctx = MagicMock()
     mock_ctx.wrap_socket.return_value = mock_tls_sock
 
-    with patch("socket.create_connection", return_value=mock_raw_sock), patch(
-        "ssl.create_default_context", return_value=mock_ctx
+    with (
+        patch("socket.create_connection", return_value=mock_raw_sock),
+        patch("ssl.create_default_context", return_value=mock_ctx),
     ):
         result = check_imap_tls("imap.gmail.com", 993, "boite1")
 
@@ -250,3 +252,238 @@ def test_render_report_marks_skip_with_tilde(capsys):
     render_report(checks)
     captured = capsys.readouterr()
     assert "~" in captured.out
+
+
+# ---------------------------------------------------------------------------
+# Phase 5 / Plan 05-02 — check_pennylane
+# ---------------------------------------------------------------------------
+
+
+def _pennylane_mailbox(token_source: str | None = "env"):
+    """Build a MailboxConfig with the given Pennylane token source."""
+    from sparkcli.config import MailboxConfig
+
+    return MailboxConfig(
+        name="boite1",
+        email="alice@gmail.com",
+        password_source="env",
+        pennylane_token_source=token_source,
+    )
+
+
+def _pennylane_cfg(base_url: str = "https://app.pennylane.com/api/external/v2"):
+    from sparkcli.config import PennylaneConfig
+
+    return PennylaneConfig(base_url=base_url)
+
+
+def test_check_pennylane_skip_when_token_source_none(tmp_path):
+    """D-12: mailbox without token source → silent skip."""
+    from sparkcli.doctor import check_pennylane
+
+    result = check_pennylane(_pennylane_mailbox(None), _pennylane_cfg())
+    assert result.status == "skip"
+    assert "non configuré" in result.detail or "non configure" in result.detail
+
+
+def test_check_pennylane_fail_when_token_missing(tmp_path, monkeypatch):
+    """Source set but env var / keyring entry missing → status='fail' (NOT skip)."""
+    from sparkcli.doctor import check_pennylane
+
+    monkeypatch.delenv("SPARKCLI_BOITE1_PENNYLANE_TOKEN", raising=False)
+    result = check_pennylane(_pennylane_mailbox("env"), _pennylane_cfg())
+    assert result.status == "fail"
+    assert "token" in result.detail.lower()
+    # Hint nudges user to run sparkcli add
+    assert result.hint is not None
+    assert "sparkcli add" in result.hint
+
+
+def test_check_pennylane_pass_on_200(tmp_path, monkeypatch):
+    """Healthy probe → status='pass', detail includes base_url + 'token valide'."""
+    from sparkcli.doctor import check_pennylane
+
+    monkeypatch.setenv("SPARKCLI_BOITE1_PENNYLANE_TOKEN", "tk-valid")
+    with patch("sparkcli.doctor.PennylaneSinkAdapter.health_check", return_value=None):
+        result = check_pennylane(_pennylane_mailbox("env"), _pennylane_cfg())
+    assert result.status == "pass"
+    assert "app.pennylane.com" in result.detail
+    assert "valide" in result.detail
+
+
+def test_check_pennylane_fail_on_401(tmp_path, monkeypatch):
+    """401 → status='fail', detail mentions invalid token, hint nudges regeneration."""
+    from sparkcli.doctor import check_pennylane
+    from sparkcli.sink.adapter import SinkAuthError
+
+    monkeypatch.setenv("SPARKCLI_BOITE1_PENNYLANE_TOKEN", "tk-bad")
+    with patch(
+        "sparkcli.doctor.PennylaneSinkAdapter.health_check",
+        side_effect=SinkAuthError("token invalide", status=401),
+    ):
+        result = check_pennylane(_pennylane_mailbox("env"), _pennylane_cfg())
+    assert result.status == "fail"
+    assert "invalide" in result.detail.lower() or "401" in result.detail
+    assert result.hint is not None
+
+
+def test_check_pennylane_fail_on_403_mentions_essentiel(tmp_path, monkeypatch):
+    """403 → status='fail', detail mentions plan Essentiel."""
+    from sparkcli.doctor import check_pennylane
+    from sparkcli.sink.adapter import SinkPermissionError
+
+    monkeypatch.setenv("SPARKCLI_BOITE1_PENNYLANE_TOKEN", "tk")
+    with patch(
+        "sparkcli.doctor.PennylaneSinkAdapter.health_check",
+        side_effect=SinkPermissionError("no plan", status=403),
+    ):
+        result = check_pennylane(_pennylane_mailbox("env"), _pennylane_cfg())
+    assert result.status == "fail"
+    assert "Essentiel" in result.detail
+
+
+def test_check_pennylane_fail_on_network_unreachable(tmp_path, monkeypatch):
+    """Network error → status='fail', detail mentions injoignable/unreachable."""
+    from sparkcli.doctor import check_pennylane
+    from sparkcli.sink.adapter import SinkTransportError
+
+    monkeypatch.setenv("SPARKCLI_BOITE1_PENNYLANE_TOKEN", "tk")
+    with patch(
+        "sparkcli.doctor.PennylaneSinkAdapter.health_check",
+        side_effect=SinkTransportError("network down"),
+    ):
+        result = check_pennylane(_pennylane_mailbox("env"), _pennylane_cfg())
+    assert result.status == "fail"
+    low = result.detail.lower()
+    assert "injoignable" in low or "unreachable" in low or "transport" in low
+
+
+def test_check_pennylane_fail_on_non_https_base_url(tmp_path, monkeypatch):
+    """T-05-02-01 defense-in-depth: non-https base_url → status='fail' WITHOUT HTTP attempt."""
+    from sparkcli.doctor import check_pennylane
+
+    monkeypatch.setenv("SPARKCLI_BOITE1_PENNYLANE_TOKEN", "tk")
+    # No patching of health_check — must short-circuit before instantiating adapter
+    result = check_pennylane(
+        _pennylane_mailbox("env"), _pennylane_cfg(base_url="http://insecure.example/v2")
+    )
+    assert result.status == "fail"
+    assert "HTTPS" in result.detail or "https" in result.detail
+
+
+def test_run_all_checks_includes_pennylane_for_configured_mailboxes(
+    tmp_path, monkeypatch
+):
+    """run_all_checks includes EXACTLY one Pennylane DoctorCheck per opt-in mailbox (D-12)."""
+    from sparkcli.config import (
+        MailboxConfig,
+        OutputConfig,
+        PennylaneConfig,
+        SparkCliSettings,
+    )
+    from sparkcli.doctor import run_all_checks
+
+    monkeypatch.setenv("SPARKCLI_BOITE2_PENNYLANE_TOKEN", "tk-valid")
+    settings = SparkCliSettings(
+        mailboxes=[
+            MailboxConfig(
+                name="boite1",
+                email="b1@gmail.com",
+                password_source="env",
+                pennylane_token_source=None,  # opt-out
+            ),
+            MailboxConfig(
+                name="boite2",
+                email="b2@gmail.com",
+                password_source="env",
+                pennylane_token_source="env",  # opt-in
+            ),
+        ],
+        output=OutputConfig(root=tmp_path),
+        pennylane=PennylaneConfig(),
+    )
+    other = [
+        DoctorCheck(name="Himalaya binary", status="pass", detail="v"),
+        DoctorCheck(name="Himalaya config", status="skip", detail=""),
+        DoctorCheck(name="Ollama running", status="fail", detail=""),
+        DoctorCheck(name="Ollama model", status="skip", detail="text"),
+        DoctorCheck(name="Ollama model", status="skip", detail="vision"),
+        DoctorCheck(name="IMAP boite1", status="pass", detail="ok"),
+        DoctorCheck(name="IMAP boite2", status="pass", detail="ok"),
+    ]
+    pennylane_check = DoctorCheck(name="Pennylane boite2", status="pass", detail="ok")
+    with (
+        patch("sparkcli.doctor.check_himalaya_version", return_value=other[0]),
+        patch("sparkcli.doctor.check_himalaya_config", return_value=other[1]),
+        patch("sparkcli.doctor.check_ollama_running", return_value=(other[2], None)),
+        patch(
+            "sparkcli.doctor.check_ollama_model",
+            side_effect=[other[3], other[4]],
+        ),
+        patch(
+            "sparkcli.doctor.check_imap_tls",
+            side_effect=[other[5], other[6]],
+        ),
+        patch("sparkcli.doctor.check_pennylane", return_value=pennylane_check),
+    ):
+        results = run_all_checks(settings)
+    pennylane_checks = [r for r in results if "Pennylane" in r.name]
+    assert len(pennylane_checks) == 1
+    assert pennylane_checks[0].name == "Pennylane boite2"
+
+
+def test_run_all_checks_no_pennylane_section_when_no_mailbox_configured(
+    tmp_path,
+):
+    """All mailboxes opt-out → run_all_checks emits ZERO Pennylane DoctorChecks (D-12)."""
+    from sparkcli.config import (
+        MailboxConfig,
+        OutputConfig,
+        PennylaneConfig,
+        SparkCliSettings,
+    )
+    from sparkcli.doctor import run_all_checks
+
+    settings = SparkCliSettings(
+        mailboxes=[
+            MailboxConfig(
+                name="b1",
+                email="b1@gmail.com",
+                password_source="env",
+                pennylane_token_source=None,
+            ),
+            MailboxConfig(
+                name="b2",
+                email="b2@gmail.com",
+                password_source="env",
+                pennylane_token_source=None,
+            ),
+        ],
+        output=OutputConfig(root=tmp_path),
+        pennylane=PennylaneConfig(),
+    )
+    other = [
+        DoctorCheck(name="Himalaya binary", status="pass", detail="v"),
+        DoctorCheck(name="Himalaya config", status="skip", detail=""),
+        DoctorCheck(name="Ollama running", status="fail", detail=""),
+        DoctorCheck(name="Ollama model", status="skip", detail="t"),
+        DoctorCheck(name="Ollama model", status="skip", detail="v"),
+        DoctorCheck(name="IMAP b1", status="pass", detail="ok"),
+        DoctorCheck(name="IMAP b2", status="pass", detail="ok"),
+    ]
+    with (
+        patch("sparkcli.doctor.check_himalaya_version", return_value=other[0]),
+        patch("sparkcli.doctor.check_himalaya_config", return_value=other[1]),
+        patch("sparkcli.doctor.check_ollama_running", return_value=(other[2], None)),
+        patch(
+            "sparkcli.doctor.check_ollama_model",
+            side_effect=[other[3], other[4]],
+        ),
+        patch(
+            "sparkcli.doctor.check_imap_tls",
+            side_effect=[other[5], other[6]],
+        ),
+    ):
+        results = run_all_checks(settings)
+    pennylane_checks = [r for r in results if "Pennylane" in r.name]
+    assert len(pennylane_checks) == 0
