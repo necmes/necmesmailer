@@ -14,37 +14,40 @@ if TYPE_CHECKING:
 
 StatusLiteral = Literal[
     "pending",
-    "downloaded",      # Phase 2 — recorded after PDF download + SHA-256
-    "classified",      # Phase 3 — LLM completed, awaiting Phase 4 user validation
-    "unanalyzable",    # Phase 3 — image-only PDF, skipped pre-LLM
+    "downloaded",  # Phase 2 — recorded after PDF download + SHA-256
+    "classified",  # Phase 3 — LLM completed, awaiting Phase 4 user validation
+    "unanalyzable",  # Phase 3 — image-only PDF, skipped pre-LLM
     "validated",
-    "filed",           # Phase 4 — file written to disk
-    "archived",        # Phase 4 — file on disk AND Gmail archived
+    "filed",  # Phase 4 — file written to disk
+    "archived",  # Phase 4 — file on disk AND Gmail archived
     "archived_pending",  # Phase 4 — file on disk but Gmail move failed (will retry)
-    "rejected",        # Phase 4 — user rejected at validation gate
+    "rejected",  # Phase 4 — user rejected at validation gate
     "error",
 ]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS processed_emails (
-    message_id      TEXT PRIMARY KEY,
-    mailbox_name    TEXT NOT NULL,
-    pdf_sha256      TEXT,
-    invoice_date    TEXT,
-    company         TEXT,
-    file_path       TEXT,
-    is_invoice      INTEGER,
-    document_type   TEXT,
-    date_ambiguous  INTEGER,
-    confidence      REAL,
-    reasoning       TEXT,
-    classified_at   TEXT,
-    himalaya_id     TEXT,
-    archived_at     TEXT,
-    status          TEXT NOT NULL,
-    attempts        INTEGER NOT NULL DEFAULT 0,
-    processed_at    TEXT NOT NULL,
-    last_error      TEXT
+    message_id              TEXT PRIMARY KEY,
+    mailbox_name            TEXT NOT NULL,
+    pdf_sha256              TEXT,
+    invoice_date            TEXT,
+    company                 TEXT,
+    file_path               TEXT,
+    is_invoice              INTEGER,
+    document_type           TEXT,
+    date_ambiguous          INTEGER,
+    confidence              REAL,
+    reasoning               TEXT,
+    classified_at           TEXT,
+    himalaya_id             TEXT,
+    archived_at             TEXT,
+    status                  TEXT NOT NULL,
+    attempts                INTEGER NOT NULL DEFAULT 0,
+    processed_at            TEXT NOT NULL,
+    last_error              TEXT,
+    pushed_pennylane_at     TEXT,
+    pennylane_attachment_id TEXT,
+    pennylane_invoice_id    TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_processed_emails_status   ON processed_emails(status);
 CREATE INDEX IF NOT EXISTS idx_processed_emails_mailbox  ON processed_emails(mailbox_name);
@@ -66,6 +69,15 @@ _PHASE4_COLUMNS: list[tuple[str, str]] = [
     ("archived_at", "TEXT"),
 ]
 
+# Columns added in Phase 5 (for idempotent migration on pre-Phase-5 DBs).
+# Column NAMES are LITERALS — never user input — so the ALTER TABLE f-string
+# below is safe (T-05-01-03 mitigation).
+_PHASE5_COLUMNS: list[tuple[str, str]] = [
+    ("pushed_pennylane_at", "TEXT"),
+    ("pennylane_attachment_id", "TEXT"),
+    ("pennylane_invoice_id", "TEXT"),
+]
+
 
 def init_db(path: Path) -> None:
     """Create parent directory and run SCHEMA.
@@ -82,9 +94,7 @@ def init_db(path: Path) -> None:
         # Migration: add Phase 3 columns to pre-existing DBs that lack them.
         existing_cols = {
             row[1]
-            for row in conn.execute(
-                "PRAGMA table_info(processed_emails)"
-            ).fetchall()
+            for row in conn.execute("PRAGMA table_info(processed_emails)").fetchall()
         }
         for col_name, col_type in _PHASE3_COLUMNS:
             if col_name not in existing_cols:
@@ -100,11 +110,25 @@ def init_db(path: Path) -> None:
         # Re-read existing_cols to account for Phase 3 migration above.
         existing_cols = {
             row[1]
-            for row in conn.execute(
-                "PRAGMA table_info(processed_emails)"
-            ).fetchall()
+            for row in conn.execute("PRAGMA table_info(processed_emails)").fetchall()
         }
         for col_name, col_type in _PHASE4_COLUMNS:
+            if col_name not in existing_cols:
+                try:
+                    conn.execute(
+                        f"ALTER TABLE processed_emails ADD COLUMN {col_name} {col_type}"
+                    )
+                    conn.commit()
+                except sqlite3.OperationalError:
+                    # Column already added (race condition / idempotent call) — ignore.
+                    pass
+        # Migration: add Phase 5 columns to pre-existing DBs that lack them.
+        # Re-read existing_cols to account for Phase 4 migration above.
+        existing_cols = {
+            row[1]
+            for row in conn.execute("PRAGMA table_info(processed_emails)").fetchall()
+        }
+        for col_name, col_type in _PHASE5_COLUMNS:
             if col_name not in existing_cols:
                 try:
                     conn.execute(
@@ -197,7 +221,9 @@ def mark_classified(
                     'classified', 1, ?)
             """,
             (
-                message_id, mailbox_name, pdf_sha256,
+                message_id,
+                mailbox_name,
+                pdf_sha256,
                 int(metadata.is_invoice),
                 metadata.document_type,
                 metadata.company_normalized,
@@ -351,6 +377,112 @@ def mark_error(db_path: Path, message_id: str, error: str) -> None:
             "UPDATE processed_emails SET status=?, last_error=?, processed_at=? WHERE message_id=?",
             ("error", error[:500], now, message_id),
         )
+
+
+# ---------------------------------------------------------------------------
+# Phase 5: Pennylane push helpers (STATE-04, D-06, D-15, D-16)
+# ---------------------------------------------------------------------------
+
+
+def mark_pushed_pennylane(
+    db_path: Path,
+    message_id: str,
+    attachment_id: int,
+    invoice_id: int,
+) -> None:
+    """Set ``pushed_pennylane_at`` and record both Pennylane IDs (STATE-04, D-15).
+
+    Row MUST already exist (created by ``mark_classified`` / ``mark_downloaded``).
+    Raises ValueError if no row matches — this indicates a programming error in
+    the caller (the TUI must always classify+download before pushing).
+
+    All SQL uses ? placeholders (T-04-02-01).
+    """
+    now = datetime.now(tz=timezone.utc).isoformat()
+    with get_connection(db_path) as conn:
+        cur = conn.execute(
+            """
+            UPDATE processed_emails SET
+                pushed_pennylane_at = ?,
+                pennylane_attachment_id = ?,
+                pennylane_invoice_id = ?,
+                processed_at = ?
+            WHERE message_id = ?
+            """,
+            (now, str(attachment_id), str(invoice_id), now, message_id),
+        )
+        if cur.rowcount == 0:
+            raise ValueError(
+                f"mark_pushed_pennylane: no row for message_id={message_id!r}"
+            )
+
+
+def mark_pushed_pennylane_pending(
+    db_path: Path,
+    message_id: str,
+    attachment_id: int | None,
+    error: str,
+) -> None:
+    """Persist a partial-failure: attachment_id may be set (step 1 ok, step 2 failed)
+    so the next push attempt can skip the upload and retry only the import (D-15).
+
+    Does NOT bump ``attempts`` — a partial step-1 success is not a failed retry.
+    Uses COALESCE so passing ``attachment_id=None`` on a subsequent failure does
+    NOT clobber the prior successful step-1 attachment_id.
+
+    All SQL uses ? placeholders (T-04-02-01). Error truncated to 500 chars
+    (T-04-02-05 / T-05-01-06).
+    """
+    now = datetime.now(tz=timezone.utc).isoformat()
+    attach_param = str(attachment_id) if attachment_id is not None else None
+    with get_connection(db_path) as conn:
+        conn.execute(
+            """
+            UPDATE processed_emails SET
+                pennylane_attachment_id = COALESCE(?, pennylane_attachment_id),
+                last_error = ?,
+                processed_at = ?
+            WHERE message_id = ?
+            """,
+            (attach_param, error[:500], now, message_id),
+        )
+
+
+def is_pushed_pennylane(
+    db_path: Path,
+    *,
+    message_id: str | None = None,
+    pdf_sha256: str | None = None,
+) -> bool:
+    """Return True iff a row with ``pushed_pennylane_at IS NOT NULL`` matches
+    either ``message_id`` OR ``pdf_sha256`` (D-06 cross-mail dedup — the same
+    PDF received on multiple emails should still not double-push).
+
+    Caller passes one or both; at least one MUST be non-None.
+
+    All SQL uses ? placeholders (T-04-02-01). The OR clause is built from a
+    fixed set of column-name LITERALS — never user input — so no SQL injection
+    surface (T-05-01-04).
+    """
+    if message_id is None and pdf_sha256 is None:
+        raise ValueError("at least one of message_id or pdf_sha256 must be provided")
+    clauses: list[str] = []
+    params: list[str] = []
+    if message_id is not None:
+        clauses.append("message_id = ?")
+        params.append(message_id)
+    if pdf_sha256 is not None:
+        clauses.append("pdf_sha256 = ?")
+        params.append(pdf_sha256)
+    # Column names in the WHERE clause are static literals from the fixed
+    # `clauses` list above (T-05-01-04). User-supplied data flows only through ? placeholders.
+    sql = (
+        "SELECT 1 FROM processed_emails "
+        f"WHERE ({' OR '.join(clauses)}) AND pushed_pennylane_at IS NOT NULL LIMIT 1"
+    )
+    with get_connection(db_path) as conn:
+        row = conn.execute(sql, params).fetchone()
+        return row is not None
 
 
 def list_archive_pending(db_path: Path) -> list[ArchivePendingRow]:
