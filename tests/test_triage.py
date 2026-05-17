@@ -39,6 +39,7 @@ from sparkcli.triage import (
     PUSH_WORKERS_FALLBACK,
     _build_dl_filename,
     _format_envelope,
+    _handle_e_keypress,
     _handle_p_keypress,
     _make_push_current,
     _reindex_pushed_done,
@@ -430,6 +431,178 @@ class TestReindexPushedDone:
     def test_reindex_delete_above_all_indices_no_shift(self):
         result = _reindex_pushed_done({0, 1, 2}, deleted_idx=10)
         assert result == {0, 1, 2}
+
+
+# ---------------------------------------------------------------------------
+# _handle_e_keypress — Plan 5.1-01 / TUI-04 bulk archive on selection
+# ---------------------------------------------------------------------------
+
+
+class TestHandleEKeypressNoSelection:
+    """Empty selection ⇒ helper returns sentinel; caller falls through to single-row."""
+
+    def test_returns_sentinel_when_selected_empty(self):
+        """selected=set() → (None, [], pdf_done, pushed_done) — fall-through signal."""
+        on_act = MagicMock(return_value=True)
+        msg, deleted_desc, new_pdf, new_pushed = _handle_e_keypress(
+            on_act_current=on_act,
+            selected=set(),
+            pdf_done={1, 2},
+            pushed_done={3},
+        )
+        assert msg is None
+        assert deleted_desc == []
+        assert new_pdf == {1, 2}
+        assert new_pushed == {3}
+        on_act.assert_not_called()
+
+    def test_returns_sentinel_when_callback_is_none(self):
+        """on_act_current is None even with non-empty selection → fall-through."""
+        msg, deleted_desc, new_pdf, new_pushed = _handle_e_keypress(
+            on_act_current=None,
+            selected={0, 1, 2},
+            pdf_done=set(),
+            pushed_done=set(),
+        )
+        assert msg is None
+        assert deleted_desc == []
+        assert new_pdf == set()
+        assert new_pushed == set()
+
+
+class TestHandleEKeypressBulkAllSuccess:
+    """TUI-04 happy path: every selected row archives, reverse-order delete list returned."""
+
+    def test_bulk_archive_all_success_returns_count(self):
+        """3/3 selected → '✓ Archive: 3/3' + deleted=[2,1,0] + pdf/pushed reindexed."""
+        on_act = MagicMock(return_value=True)
+        msg, deleted_desc, new_pdf, new_pushed = _handle_e_keypress(
+            on_act_current=on_act,
+            selected={0, 1, 2},
+            pdf_done={0, 2, 3},
+            pushed_done={3},
+        )
+        assert msg == "✓ Archive: 3/3"
+        assert deleted_desc == [2, 1, 0]
+        # pdf_done was {0,2,3}. 0 deleted (drops, shift higher -1), 2 deleted
+        # (drops, shift higher -1 → 3→2), then 1 deleted (no remaining at >=1).
+        # Iterate in desc order: 2 first (drops 2, shifts 3→2), then 1 (shifts 2→1),
+        # then 0 (drops 0, shifts 1→0). Result: {0}.
+        assert new_pdf == {0}
+        # pushed_done was {3}. After deleting [2,1,0]: 3 → 2 → 1 → 0. Result {0}.
+        assert new_pushed == {0}
+
+    def test_bulk_archive_callback_called_once_per_selected_idx(self):
+        on_act = MagicMock(return_value=True)
+        _handle_e_keypress(
+            on_act_current=on_act,
+            selected={0, 1, 2},
+            pdf_done=set(),
+            pushed_done=set(),
+        )
+        called = sorted(call.args[0] for call in on_act.call_args_list)
+        assert called == [0, 1, 2]
+
+    def test_unselected_indices_not_in_deleted_list(self):
+        """F3 regression — T-05.1-01-01 defense against silent-delete bug class.
+
+        Set up 5 envelopes; select only {1, 3}. The callback must be invoked ONLY for
+        idx=1 and idx=3, never for {0, 2, 4}. deleted_indices_in_reverse must equal
+        [3, 1] EXACTLY — no out-of-selection idx silently included.
+        """
+        invoked: list[int] = []
+
+        def on_act(idx: int) -> bool:
+            invoked.append(idx)
+            if idx in {1, 3}:
+                return True
+            raise AssertionError(f"on_act_current called for unselected idx {idx}")
+
+        msg, deleted_desc, _, _ = _handle_e_keypress(
+            on_act_current=on_act,
+            selected={1, 3},
+            pdf_done=set(),
+            pushed_done=set(),
+        )
+        assert msg == "✓ Archive: 2/2"
+        assert deleted_desc == [3, 1]
+        assert sorted(invoked) == [1, 3]
+
+
+class TestHandleEKeypressBulkPartialFailure:
+    """T-05.1-01-01 / T-05.1-01-02 — partial fail / exception isolation."""
+
+    def test_bulk_archive_one_failure_reports_partial(self):
+        """One returns False → '⚠ Archive: 2/3 (1 échec)'; failed idx NOT in delete list."""
+
+        def on_act(idx: int) -> bool:
+            return idx != 1
+
+        msg, deleted_desc, _, _ = _handle_e_keypress(
+            on_act_current=on_act,
+            selected={0, 1, 2},
+            pdf_done=set(),
+            pushed_done=set(),
+        )
+        assert msg == "⚠ Archive: 2/3 (1 échec)"
+        # idx 1 failed → NOT in deletions. Successes {0,2} → desc [2, 0].
+        assert deleted_desc == [2, 0]
+
+    def test_bulk_archive_one_exception_isolated(self):
+        """T-05.1-01-02 — one row raising MailAdapterError does NOT abort pool."""
+        from sparkcli.mail import MailAdapterError
+
+        def on_act(idx: int) -> bool:
+            if idx == 1:
+                raise MailAdapterError("imap timeout")
+            return True
+
+        msg, deleted_desc, _, _ = _handle_e_keypress(
+            on_act_current=on_act,
+            selected={0, 1, 2},
+            pdf_done=set(),
+            pushed_done=set(),
+        )
+        assert "2/3" in msg
+        assert "1 échec" in msg
+        assert deleted_desc == [2, 0]
+
+
+class TestEDeleteReindexesAfterBulk:
+    """pdf_done / pushed_done are reindexed by reverse-order deletion math."""
+
+    def test_reindex_after_bulk_delete_pdf_done(self):
+        """pdf_done={1,3,4}, deletions [3,1] → pdf_done={2} (former idx 4 shifted -2)."""
+        on_act = MagicMock(return_value=True)
+        _, _, new_pdf, _ = _handle_e_keypress(
+            on_act_current=on_act,
+            selected={1, 3},
+            pdf_done={1, 3, 4},
+            pushed_done=set(),
+        )
+        assert new_pdf == {2}
+
+    def test_reindex_after_bulk_delete_pushed_done(self):
+        """pushed_done={0,2,4}, all selected → pushed_done={}."""
+        on_act = MagicMock(return_value=True)
+        _, _, _, new_pushed = _handle_e_keypress(
+            on_act_current=on_act,
+            selected={0, 2, 4},
+            pdf_done=set(),
+            pushed_done={0, 2, 4},
+        )
+        assert new_pushed == set()
+
+    def test_reindex_after_bulk_delete_preserves_unaffected_high_indices(self):
+        """pdf_done={10,11}, deletions [3,1] (low) → pdf_done={8,9} (each -2)."""
+        on_act = MagicMock(return_value=True)
+        _, _, new_pdf, _ = _handle_e_keypress(
+            on_act_current=on_act,
+            selected={1, 3},
+            pdf_done={10, 11},
+            pushed_done=set(),
+        )
+        assert new_pdf == {8, 9}
 
 
 # ---------------------------------------------------------------------------

@@ -478,6 +478,80 @@ def _handle_p_keypress(
     return f"✗ Pennylane: {info}", new_pushed_done
 
 
+def _handle_e_keypress(
+    *,
+    on_act_current: Callable[[int], bool] | None,
+    selected: set[int],
+    pdf_done: set[int],
+    pushed_done: set[int],
+) -> tuple[str | None, list[int], set[int], set[int]]:
+    """Compute the bulk-archive result for `e` with non-empty selection (TUI-04).
+
+    Mirror of `_handle_p_keypress` for the archive verb. Pure: takes menu state
+    by value, returns the new state. Extracted so the bulk dispatch logic is
+    unit-testable without a TTY.
+
+    Returns ``(status_msg, deleted_indices_in_reverse, new_pdf_done, new_pushed_done)``:
+
+    - ``status_msg is None`` ⇒ "fall through to single-row code" (selected was
+      empty OR no callback wired — caller handles).
+    - ``status_msg is str`` ⇒ bulk path ran; caller applies the deletions to its
+      ``items`` list in the ORDER given (reverse — highest idx first) so lower
+      indices stay stable.
+    - ``deleted_indices_in_reverse`` is sorted DESC. Empty when no row succeeded.
+    - ``new_pdf_done`` / ``new_pushed_done`` already reflect the shift-by-N math
+      for the deletions; caller assigns them verbatim.
+
+    Pool: ThreadPoolExecutor(max_workers=PARALLEL_WORKERS=10) — same pool size
+    as the existing enter-flow archive. Per-row exception isolation
+    (T-05.1-01-02): a callback raising MailAdapterError marks that row as
+    failed but does NOT abort the pool.
+
+    Defense against T-05.1-01-01 silent-delete: failed rows are NOT in the
+    deletion list. Caller must verify that ``items``/``envelopes`` mutations
+    match the returned ``deleted_indices_in_reverse`` only.
+    """
+    if not selected or on_act_current is None:
+        return None, [], set(pdf_done), set(pushed_done)
+
+    targets = sorted(selected)  # TUI-04 — only iterate the selection
+    total = len(targets)
+    successes: list[int] = []
+
+    def _archive_one(row_idx: int) -> tuple[int, bool]:
+        try:
+            ok = on_act_current(row_idx)
+        except Exception:  # noqa: BLE001 — surface as failure, don't abort pool
+            return row_idx, False
+        return row_idx, ok
+
+    with ThreadPoolExecutor(max_workers=PARALLEL_WORKERS) as ex:
+        futures = {ex.submit(_archive_one, t): t for t in targets}
+        for fut in as_completed(futures):
+            try:
+                idx, ok = fut.result()
+            except Exception:  # noqa: BLE001
+                continue
+            if ok:
+                successes.append(idx)
+
+    # T-05.1-01-01: reverse-order delete keeps lower indices stable.
+    deleted_desc = sorted(successes, reverse=True)
+    new_pdf_done = set(pdf_done)
+    new_pushed_done = set(pushed_done)
+    for d in deleted_desc:
+        new_pdf_done.discard(d)
+        new_pdf_done = {s if s < d else s - 1 for s in new_pdf_done}
+        new_pushed_done = _reindex_pushed_done(new_pushed_done, deleted_idx=d)
+
+    ok_count = len(successes)
+    if ok_count == total:
+        msg = f"✓ Archive: {ok_count}/{total}"
+    else:
+        msg = f"⚠ Archive: {ok_count}/{total} ({total - ok_count} échec)"
+    return msg, deleted_desc, new_pdf_done, new_pushed_done
+
+
 def _make_push_current(
     *,
     sink,  # InvoiceSinkAdapter
@@ -1072,6 +1146,43 @@ def _run_triage_menu(
                 last_msg = f"✓ ligne traitée (reste {len(items)})"
                 event.app.invalidate()
             return
+
+        # Plan 5.1-01 / TUI-04: bulk archive on selection. When selection is
+        # non-empty, delegate to the pure helper (ThreadPoolExecutor + per-row
+        # exception isolation), then apply deletions in reverse order so lower
+        # indices stay stable (T-05.1-01-01).
+        if selected and on_act_current is not None:
+            last_msg = "… exécution en cours"
+            event.app.invalidate()
+            msg, deleted_desc, new_pdf, new_pushed = _handle_e_keypress(
+                on_act_current=on_act_current,
+                selected=selected,
+                pdf_done=pdf_done,
+                pushed_done=pushed_done,
+            )
+            if msg is not None:
+                # T-05.1-01-01: reverse-order delete keeps lower indices stable.
+                for d in deleted_desc:
+                    del items[d]
+                selected.clear()
+                pdf_done.clear()
+                pdf_done.update(new_pdf)
+                pushed_done.clear()
+                pushed_done.update(new_pushed)
+                # Cursor / offset adjust (same math as single-row block).
+                if cursor >= len(items):
+                    cursor = max(len(items) - 1, 0)
+                if offset > 0 and offset + viewport_rows > len(items):
+                    offset = max(len(items) - viewport_rows, 0)
+                if not items:
+                    last_msg = msg + " — liste vide"
+                    event.app.exit(result=TriageResult(action="quit"))
+                else:
+                    last_msg = msg
+                    event.app.invalidate()
+                return
+            # Defensive fall-through (shouldn't reach: selected non-empty +
+            # on_act_current non-None means the helper ran the bulk path).
 
         last_msg = "… exécution en cours"
         event.app.invalidate()
