@@ -1,310 +1,332 @@
-# sparkCli
+# necmesmailer
 
-Outil Python local macOS qui automatise le traitement des factures reçues sur Gmail :
+> Triage Gmail invoices with a local LLM and push them to Pennylane — all from your terminal.
 
-1. Liste les emails INBOX (non-archivés) via Himalaya
-2. Télécharge les pièces jointes PDF
-3. Analyse chaque PDF via Ollama (local, gratuit) ou Claude API pour confirmer si c'est une facture et extraire société + date
-4. Affiche une table proposée, te demande validation par IDs (`OK` / `KO 3 4 7`)
-5. Archive sur disque les acceptés au format `YYYY-MM-DD SOCIETE.pdf` dans `~/Downloads/<MailboxName>/YYYY/`
-6. Archive les emails côté Gmail (= "done" dans Spark Mail au prochain sync)
+[![Python](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
+[![License](https://img.shields.io/badge/license-TBD-lightgrey.svg)](#license)
+[![Tests](https://img.shields.io/badge/tests-pending%20CI-yellow.svg)](#development)
+[![Coverage](https://img.shields.io/badge/coverage-%E2%89%A580%25-brightgreen.svg)](#development)
 
----
-
-## Pré-requis
-
-- macOS (Apple Silicon recommandé pour Ollama GPU Metal)
-- Python 3.12+
-- 2FA activée sur le ou les comptes Gmail
+`necmesmailer` is a macOS-first Python CLI that turns invoice triage into a single,
+keyboard-driven loop. It lists unread mail across one or more Gmail mailboxes via
+[Himalaya](https://pimalaya.org/himalaya/), classifies PDF attachments with a local
+LLM (Ollama by default, switchable to the Anthropic Claude API), and lets you sweep
+the results in an interactive TUI. Nothing leaves your inbox until you press the
+key — the tool proposes, you decide, and only validated rows get archived in Gmail
+or pushed to Pennylane.
 
 ---
 
-## Installation
+## Why
 
-### 1. Installer Homebrew (si pas déjà fait)
+Invoice handling across multiple personal Gmail accounts means the same chore over
+and over: open the message, download the PDF, rename it, file it in the right
+folder, archive the email, optionally upload it to accounting. `necmesmailer`
+batches that loop. A local LLM names the file `YYYY-MM-DD COMPANY.pdf`, the TUI
+shows the queue, and a single keypress per row does the archive plus the
+Pennylane push — with a human gate every time, so misclassifications never reach
+your inbox.
+
+---
+
+## Features
+
+- **Multi-mailbox Gmail** via the Himalaya CLI (IMAP, Gmail App Password — no OAuth).
+- **Local PDF classification** with Ollama (`qwen2.5vl:7b` vision model by default)
+  or switch to the Anthropic Claude API with one config line.
+- **Interactive TUI** with multi-row selection, bulk archive (`e`), bulk download
+  (`d`), Pennylane push (`p`), and an in-place email reader (`r`).
+- **Auto-rename and file** to `~/Downloads/<MailboxName>/YYYY/YYYY-MM-DD COMPANY.pdf`
+  with NFC Unicode normalisation for accents in company names.
+- **Spark Mail-compatible archive** — moves the email to `[Gmail]/All Mail`
+  (or `[Gmail]/Tous les messages` on French Gmail), so it shows up as "done"
+  on the next IMAP sync in Spark.
+- **Pennylane integration** per mailbox: opt-in token storage, sandbox-aware
+  `doctor` probe, idempotent invoice upload with retry/backoff.
+- **Secrets in macOS Keychain** via `keyring` — App Passwords and Pennylane
+  tokens never touch your repo or shell history.
+
+---
+
+## Requirements
+
+- **macOS** (primary target — uses Keychain via `keyring`; Apple Silicon recommended
+  for Ollama Metal acceleration).
+- **Python 3.12+**
+- **[Himalaya CLI](https://pimalaya.org/himalaya/)** — `brew install himalaya`
+- **[Ollama](https://ollama.com/)** with the `qwen2.5vl:7b` model pulled —
+  *or* an Anthropic API key if you prefer the Claude backend.
+- **Gmail App Password** per Google account (2FA must be enabled on the account
+  before Google will let you generate one).
+- **Optional: Pennylane API token** per mailbox if you want invoice push.
+
+---
+
+## Install
 
 ```bash
-/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-```
-
-### 2. Installer Himalaya + Ollama + uv
-
-```bash
-brew install himalaya ollama
-curl -LsSf https://astral.sh/uv/install.sh | sh   # uv (gestionnaire Python)
-```
-
-### 3. Démarrer Ollama en service
-
-```bash
-brew services start ollama
-```
-
-Vérif : `ollama --version` doit répondre sans warning "could not connect".
-
-### 4. Pull les modèles Ollama
-
-```bash
-ollama pull qwen2.5vl:7b    # modèle vision (~6 Go) — pour PDFs scannés et qualité max
-ollama pull qwen2.5:7b      # modèle texte (~5 Go) — fast path optionnel pour PDFs avec texte
-```
-
-⚠️ Il faut au moins le modèle vision. Le modèle texte est optionnel.
-
-### 5. Installer necmesmailer depuis le repo
-
-```bash
-cd /chemin/vers/sparkCli
+git clone https://github.com/necmes/necmesmailer.git
+cd necmesmailer
+uv sync
 uv tool install .
 ```
 
-Si `~/.local/bin` n'est pas dans ton `$PATH`, lance `uv tool update-shell` puis ouvre un nouveau terminal.
+If `~/.local/bin` is not on your `$PATH`, run `uv tool update-shell` and open a
+new terminal. Verify with:
 
-Vérif : `necmesmailer --version` doit afficher `necmesmailer 0.1.0`.
+```bash
+necmesmailer --version
+# necmesmailer 0.1.0
+```
 
----
+You will also need the system-level prerequisites once:
 
-## Générer un Gmail App Password
-
-Un **App Password** est un mot de passe spécifique à une app (16 caractères), distinct de ton mot de passe Google normal. C'est ce que necmesmailer (via Himalaya) utilise pour se connecter à Gmail en IMAP. Aucun OAuth nécessaire.
-
-### Pré-requis Google
-
-- 2FA (validation en 2 étapes) **doit être activée** sur le compte Gmail. Sans 2FA, Google refuse la génération d'App Password.
-
-### Procédure
-
-1. Ouvre [https://myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords) dans ton navigateur (sois connecté au compte Gmail à utiliser).
-
-2. Si Google demande "Connectez-vous" → tape ton mot de passe normal + valide la 2FA.
-
-3. Sur la page **Mots de passe d'application** :
-   - Champ "Nom de l'application" : tape `necmesmailer` (ou ce que tu veux, juste un libellé).
-   - Clique **Créer**.
-
-4. Google affiche une chaîne **16 caractères** sur fond jaune, format `abcd efgh ijkl mnop` (4 blocs de 4 séparés par espaces).
-   - **Copie-la immédiatement** — Google ne te la montrera plus jamais.
-   - Les espaces sont juste cosmétiques — tu peux les inclure ou pas quand tu la rentres dans necmesmailer (necmesmailer strip les espaces).
-
-5. Clique **OK** — Google enregistre l'App Password côté serveur.
-
-### Révocation (si fuite)
-
-Retourne sur [https://myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords), retrouve "necmesmailer", clique l'icône poubelle. Ton mot de passe Google principal reste inchangé, seul l'accès necmesmailer est coupé. Tu peux en regénérer une nouvelle à tout moment.
-
-### Sécurité — bon à savoir
-
-- Chaque App Password donne accès TOTAL à l'inbox Gmail (read + write + delete + move). Traite-la comme un secret de niveau "session login".
-- necmesmailer la stocke dans le **macOS Keychain** (encrypté, protégé par ton login Mac) — jamais en clair sur disque, jamais loggée.
+```bash
+brew install himalaya ollama
+brew services start ollama
+ollama pull qwen2.5vl:7b
+```
 
 ---
 
-## Setup necmesmailer
+## First-time setup
 
-### 1. `necmesmailer init` (1 fois)
+### 1. Generate a Gmail App Password
+
+1. Open [https://myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords)
+   while signed in to the Gmail account you want to use.
+2. Make sure 2-step verification is enabled (Google will refuse otherwise).
+3. Name the app `necmesmailer` and click **Create**.
+4. Copy the 16-character password — Google only shows it once. Spaces are
+   cosmetic; `necmesmailer` strips them.
+
+Each App Password grants full IMAP access to one mailbox. Treat it like a session
+credential. You can revoke it any time from the same page.
+
+### 2. Initialise config and state
 
 ```bash
 necmesmailer init
 ```
 
-Crée :
-- `~/.config/necmesmailer/config.toml` — config de base (modèles Ollama, paths, etc.)
-- `~/.necmesmailer/state.db` — DB SQLite locale (idempotence, suivi emails traités)
+This creates:
 
-### 2. `necmesmailer add` (1 fois par compte Gmail)
+- `~/.config/necmesmailer/config.toml` — the main config (LLM, output paths, etc.).
+- `~/.necmesmailer/state.db` — local SQLite state (idempotence, processed emails).
+
+### 3. Register a Gmail mailbox
 
 ```bash
 necmesmailer add
 ```
 
-Te prompt interactivement :
+Interactive prompts:
 
-| Question | Réponse |
-|----------|---------|
-| **Mailbox name** | Court, lowercase (ex `perso`, `pro`, `factures`). Regex `[a-z0-9_-]+` |
-| **Email** | `xxx@gmail.com` |
-| **App Password** | Les 16 caractères générés à l'étape précédente (input caché) |
-| **Password source** | `keyring` (recommandé — macOS Keychain) ou `env` (`.env` file) |
-| **French locale?** | `y` si ta Gmail UI est en français (archive vers `[Gmail]/Tous les messages`) ; `N` si EN |
+| Prompt | Notes |
+| --- | --- |
+| **Mailbox name** | lowercase, matches `^[a-z0-9_-]+$` (e.g. `boite1`, `pro`, `factures`). |
+| **Gmail address** | the full address (`alice@gmail.com`). |
+| **App Password** | the 16-char password from step 1 (hidden input). |
+| **Storage** | `keyring` (macOS Keychain, recommended) or `env` (`.env` file). |
+| **Add Pennylane?** | optional — paste a Pennylane API token + pick storage (`env` or `keyring`). |
 
-Effets :
-- Stocke le password dans macOS Keychain via `security add-generic-password`
-- Ajoute un `[[mailboxes]]` block dans `config.toml`
-- Régénère `himalaya.toml` automatiquement
+Effects:
 
-Répète `necmesmailer add` pour chaque compte Gmail à surveiller.
+- Stores the App Password in the macOS Keychain (service `necmesmailer`).
+- Appends a `[[mailboxes]]` block in `config.toml`.
+- Regenerates `himalaya.toml` for you.
+- Auto-detects the Gmail archive folder for your locale (`[Gmail]/All Mail`
+  vs `[Gmail]/Tous les messages`).
 
-### 3. `necmesmailer doctor` (à chaque doute)
+Repeat for each Gmail account you want to triage. To attach Pennylane later
+on an existing mailbox: `necmesmailer add --name <existing-name>`.
+
+### 4. Verify with `doctor`
 
 ```bash
 necmesmailer doctor
 ```
 
-Vérifie les pré-requis :
-1. Himalaya installé + version
-2. `himalaya.toml` valide
-3. Ollama démarré
-4. Modèles Ollama pullés (text + vision)
-5. IMAP reachable sur chaque compte configuré
+Runs the full pre-flight:
 
-Sortie attendue : `N pass, 0 fail, 0 skip`.
+1. Himalaya binary on `PATH` and reports a version.
+2. `himalaya.toml` parses and lists accounts.
+3. Ollama HTTP endpoint is reachable.
+4. Ollama text model (`qwen2.5:7b` by default) is pulled.
+5. Ollama vision model (`qwen2.5vl:7b`) is pulled.
+6. IMAP TCP+TLS reachable for each configured mailbox.
+7. Pennylane API reachable + token valid (only for mailboxes opted in).
 
----
-
-## Usage
-
-### `necmesmailer run --dryrun` — Preview safe
-
-```bash
-necmesmailer run --dryrun
-```
-
-Fait :
-- ✓ Liste emails INBOX Gmail
-- ✓ Télécharge PJ PDF dans `/tmp/necmesmailer/<run_id>/`
-- ✓ Classifie via LLM
-- ✓ Affiche table proposée
-
-**NE FAIT PAS** :
-- ✗ Pas d'écriture fichier final dans `~/Downloads/`
-- ✗ Pas d'archive Gmail
-- ✗ Pas de prompt validation
-- ✗ Pas de mutation state.db
-
-Utilise ce mode pour vérifier que tout marche AVANT le live run.
-
-### `necmesmailer run` — Live
-
-```bash
-necmesmailer run
-```
-
-Pipeline complète :
-1. Fetch INBOX × N comptes
-2. Download PJ PDF
-3. Classify LLM
-4. **Prompt validation** : table affichée, tu réponds :
-   - `OK` → accepter tout
-   - `KO 3 4 7` → rejeter les IDs 3, 4, 7 ; accepter le reste
-   - `KO all` → tout rejeter
-   - `cancel` ou `Ctrl-C` → abort, rien n'est fait
-5. Pour les acceptés : écrit le fichier dans `~/Downloads/<MailboxName>/YYYY/YYYY-MM-DD SOCIETE.pdf`, archive l'email Gmail
-6. Pour les rejetés : rien
-
-Si une opération échoue après écriture fichier mais avant archive Gmail, le fichier reste sur disque et le run suivant retentera l'archive Gmail seul (résilience).
-
-### `necmesmailer run --mailbox <nom>` — Une seule boîte
-
-```bash
-necmesmailer run --mailbox perso
-```
-
-Limite l'exécution à un compte spécifique (utile pour debug).
-
-### Toutes les commandes
-
-```bash
-necmesmailer init                  # Crée config + state dir (1 fois)
-necmesmailer add                   # Enregistre un compte Gmail (interactif)
-necmesmailer doctor                # Vérifie pré-requis
-necmesmailer init-himalaya         # Régénère himalaya.toml depuis config.toml (auto à chaque `add`)
-necmesmailer run                   # Pipeline complète live
-necmesmailer run --dryrun          # Preview sans écriture ni archive
-necmesmailer run --mailbox <nom>   # Limite à un compte
-necmesmailer --help                # Aide générale
-necmesmailer <cmd> --help          # Aide d'une sous-commande
-```
+Exit code is `0` when nothing fails, `1` otherwise.
 
 ---
 
-## Backend LLM : Ollama vs Claude
+## Daily usage
 
-### Ollama local (défaut)
-
-Gratuit, tout en local, GPU Metal sur Apple Silicon. Lent (~15-30s par PDF). Modèles configurables dans `~/.config/necmesmailer/config.toml` :
-
-```toml
-[llm]
-backend = "ollama"
-ollama_text_model = "qwen2.5vl:7b"     # PDFs avec couche texte
-ollama_vision_model = "qwen2.5vl:7b"   # PDFs scannés/image-only
-ollama_host = "http://localhost:11434"
+```bash
+necmesmailer run                    # picks the only mailbox, or prompts you to choose
+necmesmailer run --mailbox boite1   # skip the picker
 ```
 
-Si `text_model == vision_model`, le backend envoie toujours text+image (qualité max). Si différent (ex text = `qwen2.5:7b`), utilise text-only pour PDFs textuels (rapide ~3-5s) et bascule sur vision pour image-only.
+The TUI lists inbox emails. Move the cursor, select rows, then act. Selection
+is the multiplier — every action below works on the cursor row by default and
+on the whole selection when at least one row is ticked.
 
-### Claude API (qualité top, ~1-2s/PDF)
+| Key | Action |
+| --- | --- |
+| `j` / `down`, `k` / `up` | Move cursor one row. |
+| `pagedown` / `pageup` | Move cursor one viewport. |
+| `g` / `home`, `G` / `end` | Jump to first / last row. |
+| `space` | Toggle selection on the current row. |
+| `a` / `n` | Select all / clear selection. |
+| `r` | Read the email body inline (scroll with `j`/`k`, exit with `enter`/`esc`/`q`). |
+| `d` | Download PDF attachments. `d` again on the same row pulls the remaining non-PDFs. For ZIPs, a `y`/`n` popup asks before extracting. |
+| `e` | Archive the current row to Gmail "All Mail" — or archive the whole selection. |
+| `p` | Push the downloaded PDF(s) to Pennylane (single row or bulk on selection). |
+| `enter` | Archive the current selection (legacy alias of `e` when a selection is active). |
+| `F5` / `Ctrl-R` | Refresh inbox. |
+| `q` / `esc` / `Ctrl-C` | Quit. |
 
-1. Crée une clé API sur [console.anthropic.com](https://console.anthropic.com).
-2. Stocke-la :
+Validated rows write the renamed PDF to
+`~/Downloads/<MailboxName>/YYYY/YYYY-MM-DD COMPANY.pdf`, archive the email in
+Gmail, and (if configured) push the PDF to Pennylane.
+
+### Listing configured mailboxes
+
+```bash
+necmesmailer mailboxes
+```
+
+Shows every `[[mailboxes]]` block with its email, password source and archive
+folder. Handy when you have several accounts and want to remember which
+shortcut name maps to which Gmail address.
+
+---
+
+## Switching backend (Ollama -> Claude)
+
+The local Ollama backend is the default — free, GPU-accelerated on Apple Silicon,
+about 15-30 s per PDF. Claude is faster (about 1-2 s per PDF) and more accurate
+on tricky invoices; it costs roughly $0.0008 per PDF on `claude-haiku-4-5`.
+
+1. Get an API key from [console.anthropic.com](https://console.anthropic.com/settings/keys).
+2. Add it to your env (do **not** put it in `config.toml`):
+
    ```bash
    echo 'ANTHROPIC_API_KEY=sk-ant-...' >> ~/.config/necmesmailer/.env
    chmod 600 ~/.config/necmesmailer/.env
    ```
-3. Édite `~/.config/necmesmailer/config.toml` :
+
+3. Edit `~/.config/necmesmailer/config.toml`:
+
    ```toml
    [llm]
    backend = "claude"
    claude_model = "claude-haiku-4-5"
    ```
-4. `necmesmailer doctor` pour vérifier.
 
-Coût : ~$0.0008 par PDF avec claude-haiku-4-5. Négligeable pour quelques factures par semaine.
+4. `necmesmailer doctor` to confirm.
 
----
-
-## Sécurité & vie privée
-
-- App Passwords Gmail stockés dans macOS Keychain (encrypté) — jamais en clair.
-- Clé Anthropic stockée dans `.env` (`chmod 600`) — git-ignoré.
-- Aucune fuite mot de passe en logs ou en argv (`subprocess` list-argv only, jamais `shell=True`).
-- Mode `--dryrun` ne touche rien côté Gmail ni filesystem ni state DB.
-- Validation user obligatoire avant tout archive Gmail (filet humain).
+Going back to Ollama is a one-line change: `backend = "ollama"`.
 
 ---
 
-## "Done" dans Spark Mail
+## Configuration
 
-necmesmailer archive l'email côté Gmail (move vers `[Gmail]/All Mail` ou `[Gmail]/Tous les messages` selon ta locale). Spark Mail détecte ça au prochain sync IMAP et affiche l'email comme **"done"** (= disparaît de l'inbox Spark, va dans "Done" / Archive). Pas de dépendance Spark CLI nécessaire — c'est l'opération IMAP standard qui produit cet effet visuel.
+`necmesmailer` reads its TOML config from (in priority order):
+
+1. `--config` / `-c` flag.
+2. `NECMESMAILER_CONFIG_PATH` env var.
+3. `~/.config/necmesmailer/config.toml` (default).
+
+Other relevant paths:
+
+| Path | Purpose |
+| --- | --- |
+| `~/.config/necmesmailer/config.toml` | Main TOML config (mailboxes, LLM, output, paths). |
+| `~/.config/necmesmailer/himalaya.toml` | Auto-generated Himalaya config (regenerated by `init-himalaya` or `add`). |
+| `~/.config/necmesmailer/.env` | Optional env file (Anthropic key, password env vars). |
+| `~/.necmesmailer/state.db` | SQLite state (idempotence, processed-email tracking). |
+| macOS Keychain — service `necmesmailer` | App Passwords (`mailbox:<name>:app-password`) and Pennylane tokens (`pennylane:<name>:api-token`). |
+
+Output layout is configurable too:
+
+```toml
+[output]
+root = "~/Downloads"
+subdir_template = "{mailbox_name}/{year}"
+```
+
+---
+
+## Security
+
+- App Passwords and Pennylane tokens default to the macOS Keychain (encrypted,
+  protected by your login). Nothing sensitive is written to `config.toml`.
+- The optional `.env` is `chmod 600` and git-ignored.
+- Passwords are never logged: `keyring` and `subprocess` invocations use
+  argv lists only, never `shell=True`.
+- Gmail archive is gated by your explicit keypress in the TUI — no silent
+  archive, no auto-run, no daemon.
+- Pennylane pushes are idempotent: re-pressing `p` on an already-pushed row
+  surfaces "already pushed" instead of double-uploading.
+
+If an App Password leaks, revoke it at
+[https://myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords).
+Your main Google password stays untouched.
 
 ---
 
 ## Troubleshooting
 
-| Symptôme | Solution |
-|----------|----------|
-| `command not found: necmesmailer` | `uv tool update-shell` puis ouvre nouveau terminal, OU utilise le path complet `~/.local/bin/necmesmailer` |
-| `Ollama not running` | `brew services start ollama` |
-| `Model qwen2.5vl:7b not found` | `ollama pull qwen2.5vl:7b` |
-| Doctor "IMAP TCP+TLS fail" | Vérifie connexion internet + `imap.gmail.com:993` joignable (`nc -z imap.gmail.com 993`) |
-| Run live échoue mid-flow, fichier écrit mais pas archivé Gmail | Normal — le fichier reste, le run suivant retente l'archive Gmail seul (status `archived_pending` dans state.db) |
-| App Password rejetée à la connexion IMAP | Vérifie 2FA Google activée + App Password générée DEPUIS le compte Gmail à utiliser (pas un autre) |
-| `necmesmailer add` → duplicate name | Le nom est déjà pris dans config.toml. Choisis-en un autre. |
-| Run très lent (3-5 min ou plus) | Bottleneck Ollama local. Switch sur Claude API pour ~1-2s/PDF (voir section Backend) |
+| Symptom | Fix |
+| --- | --- |
+| `command not found: necmesmailer` | `uv tool update-shell`, open a new terminal, or use the full path `~/.local/bin/necmesmailer`. |
+| `Ollama not running` | `brew services start ollama`. |
+| `Model qwen2.5vl:7b not found` | `ollama pull qwen2.5vl:7b`. |
+| `Himalaya binary not found` | `brew install himalaya`. |
+| Doctor reports IMAP TCP+TLS fail | Check internet + reachability: `nc -z imap.gmail.com 993`. |
+| App Password rejected at IMAP | Confirm 2FA is on **and** the App Password was generated from the same Gmail account. |
+| `necmesmailer add` rejects the name | The name is already used in `config.toml`. Pick another, or pass `--name <existing>` to attach Pennylane to it instead. |
+| Triage feels sluggish (several minutes) | Local Ollama bottleneck — switch to the Claude backend. |
+| File written but email not archived | Resilient by design: the file stays on disk, the next run retries the archive step. |
 
 ---
 
-## Stack technique
+## Development
 
-| Composant | Rôle |
-|-----------|------|
-| **Himalaya** (Rust, brew) | CLI IMAP/JMAP — fetch + download + archive |
-| **Ollama** (brew) + qwen2.5vl:7b | LLM vision local — classification factures |
-| **Anthropic SDK** | Backend alternatif Claude API |
-| **uv** (astral.sh) | Toolchain Python — install via `uv tool install` |
-| **Typer** | CLI framework |
-| **pydantic-settings** | Config TOML + env vars + Pydantic v2 |
-| **PyMuPDF** | Extraction texte + rendering image PDF |
-| **SQLite** (stdlib) | State DB locale (`~/.necmesmailer/state.db`) |
-| **macOS Keychain** (`security`) | Stockage encrypté des App Passwords |
+```bash
+git clone https://github.com/necmes/necmesmailer.git
+cd necmesmailer
+uv sync --all-extras
+uv run pytest
+uv run ruff check src tests
+uv run ruff format src tests
+```
+
+- **Tests:** pytest with `pytest-cov`; the project targets at least 80 % line
+  coverage per module.
+- **Linting / formatting:** Ruff (lint + format).
+- **Project workflow:** the repo uses the GSD (Get Shit Done) workflow under
+  `.planning/` for planning artifacts. The directory is git-ignored.
+- **Claude Code users:** project-specific guidance lives in `CLAUDE.md`
+  (workspace) and `~/.claude/CLAUDE.md` (global).
 
 ---
 
-## Roadmap v2 (idées)
+## License
 
-- Cron / launchd auto
-- OCR Tesseract fallback pour PDFs image-only (au lieu de vision LLM lourd)
-- Support `.docx`, `.png`, `.jpg`
-- Web UI de validation
-- Multi-machines avec sync state.db
-- OAuth2 Gmail (pour comptes Google Workspace)
+No license file is currently committed. Until one is added, all rights are
+reserved by default. Pick a license (MIT, Apache-2.0 or similar) before
+publishing publicly.
+
+---
+
+## Acknowledgements
+
+- [Himalaya](https://pimalaya.org/himalaya/) — the Rust IMAP/JMAP CLI that powers mail access.
+- [Ollama](https://ollama.com/) — local LLM runtime with Metal acceleration on Apple Silicon.
+- [Anthropic Claude](https://www.anthropic.com/) — optional cloud LLM backend.
+- [Typer](https://typer.tiangolo.com/) — CLI framework.
+- [prompt_toolkit](https://python-prompt-toolkit.readthedocs.io/) — the interactive TUI engine.
+- [Pennylane](https://www.pennylane.com/) — accounting SaaS target for invoice push.
