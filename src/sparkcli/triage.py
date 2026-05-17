@@ -552,6 +552,128 @@ def _handle_e_keypress(
     return msg, deleted_desc, new_pdf_done, new_pushed_done
 
 
+def _handle_d_keypress(
+    *,
+    on_download_current: Callable[[int, bool], tuple[bool, str, list[str] | None]]
+    | None,
+    selected: set[int],
+    pdf_done: set[int],
+) -> tuple[str | None, list[int], int | None, list[str], list[tuple[int, list[str]]]]:
+    """Compute the bulk-download result for `d` with non-empty selection (TUI-05/06).
+
+    Mirror of `_handle_p_keypress` / `_handle_e_keypress` for the download verb.
+    Pure: takes menu state by value, returns the new state.
+
+    Returns ``(status_msg, newly_downloaded, pending_zip_row, pending_zip_names,
+               remaining_zip)``:
+
+    - ``status_msg is None`` ⇒ fall through to single-row code (selected empty
+      OR callback unwired).
+    - ``newly_downloaded``: list of indices the caller should add to
+      ``pdf_done``. The on_download_current callback ALREADY updates
+      items[idx] internally via the closures in `triage_mailbox._download_current`
+      / `grab_mailbox._download_current`, so no further re-render is needed.
+    - ``pending_zip_row``: if not None, caller must surface the existing
+      single-row ZIP-confirm popup for THIS index. Set
+      ``confirm_zip_idx = pending_zip_row``; ``confirm_zip_names[:] = pending_zip_names``.
+    - ``remaining_zip``: list of ``(idx, cached_zip_names)`` tuples for rows
+      that ALSO have ZIPs waiting AFTER the first one. The caller stashes the
+      tuple list into ``_bulk_dl_remaining: list[tuple[int, list[str]]]`` so the
+      `y` / `escape` / `q` handlers can pop and reuse the cached names — NO
+      re-fetch via ``on_download_current`` at resume time (plan-check Finding 2
+      fix — avoids re-issuing IMAP FETCH per queued row).
+
+    Two-press semantics (mirrors single-row `d·d`):
+    - If ``selected ⊆ pdf_done`` (every selected row is already PDF-downloaded):
+      call ``on_download_current(idx, True)`` for each (the "remaining" path).
+    - Otherwise: call ``on_download_current(idx, False)`` for each idx NOT in
+      pdf_done (PDF-only first-press); skip rows already in pdf_done as no-ops.
+
+    Pool: ThreadPoolExecutor(max_workers=READ_WORKERS=10), read-only IMAP FETCH
+    (same pool size as the existing `_populate_attachment_counts` pool).
+    Per-row exception isolation (T-05.1-01-02): a callback raising is counted
+    as failure but does NOT abort the pool.
+
+    Status format (plan-check Finding 4):
+    - Denominator = len(work) (the slice the pool actually processed),
+      NOT len(selected). Rows skipped because already in pdf_done show in the
+      extras clause as "(N déjà fait)". Example:
+      selected={0,1,2} + pdf_done={1} → work=[0,2] → "✓ DL: 2/2 (1 déjà fait)".
+    """
+    if not selected or on_download_current is None:
+        return None, [], None, [], []
+
+    targets = sorted(selected)
+    # TUI-05 two-press: when every selected idx is already in pdf_done, switch
+    # to full=True ("remaining" path — non-PDF attachments).
+    full_mode = all(t in pdf_done for t in targets)
+    if full_mode:
+        work = list(targets)
+        already_done_count = 0
+    else:
+        work = [t for t in targets if t not in pdf_done]
+        already_done_count = len(targets) - len(work)
+
+    successes: list[int] = []
+    failures: list[int] = []
+    zip_pending: list[tuple[int, list[str]]] = []  # (idx, cached_names)
+
+    def _dl_one(row_idx: int) -> tuple[int, bool, list[str] | None]:
+        try:
+            ok, _info, pending = on_download_current(row_idx, full_mode)
+        except Exception:  # noqa: BLE001 — surface as failure, don't abort pool
+            return row_idx, False, None
+        return row_idx, ok, pending
+
+    with ThreadPoolExecutor(max_workers=READ_WORKERS) as ex:
+        futures = {ex.submit(_dl_one, t): t for t in work}
+        for fut in as_completed(futures):
+            try:
+                idx, ok, pending = fut.result()
+            except Exception:  # noqa: BLE001
+                continue
+            if pending:
+                zip_pending.append((idx, pending))
+                continue
+            if ok:
+                successes.append(idx)
+            else:
+                failures.append(idx)
+
+    # TUI-06: surface the FIRST pending ZIP (sorted by idx) to the popup;
+    # queue the rest (F2 — list[tuple[int, list[str]]] so the resume handlers
+    # reuse cached names directly, NO IMAP re-fetch).
+    zip_pending.sort(key=lambda x: x[0])
+    pending_zip_row: int | None = None
+    pending_zip_names: list[str] = []
+    remaining_zip: list[tuple[int, list[str]]] = []
+    if zip_pending:
+        pending_zip_row, pending_zip_names = zip_pending[0]
+        remaining_zip = list(zip_pending[1:])
+
+    # F4 — denominator locked to len(work). Example commented inline:
+    # selected={0,1,2}+pdf_done={1}→work=[0,2]→"✓ DL: 2/2 (1 déjà fait)".
+    ok_count = len(successes)
+    fail_count = len(failures)
+    zip_count = len(zip_pending)
+    total = len(work)
+    verb = "DL all" if full_mode else "DL"
+    extras: list[str] = []
+    if already_done_count and not full_mode:
+        extras.append(f"{already_done_count} déjà fait")
+    if zip_count:
+        extras.append(f"{zip_count} ZIP en attente")
+    if fail_count:
+        extras.append(f"{fail_count} échec")
+    extras_str = f" ({', '.join(extras)})" if extras else ""
+    if fail_count > 0:
+        msg = f"⚠ {verb}: {ok_count}/{total}{extras_str}"
+    else:
+        msg = f"✓ {verb}: {ok_count}/{total}{extras_str}"
+
+    return msg, successes, pending_zip_row, pending_zip_names, remaining_zip
+
+
 def _make_push_current(
     *,
     sink,  # InvoiceSinkAdapter
@@ -725,6 +847,13 @@ def _run_triage_menu(
     # the envelope's message_id (so reindex after `e` deletions is not needed).
     confirm_zip_idx: int | None = None
     confirm_zip_names: list[str] = []
+    # Plan 5.1-01 / TUI-06: bulk-DL serial-popup resume queue. When the bulk
+    # `d` pool sees multiple ZIP-pending rows, the FIRST one surfaces the
+    # popup immediately; the rest queue here as ``(idx, cached_zip_names)``
+    # tuples (F2 — cached names avoid re-issuing IMAP FETCH at resume time).
+    # After the user resolves the popup via `y` / `escape` / `q`, those
+    # handlers pop the next tuple and surface the next popup.
+    _bulk_dl_remaining: list[tuple[int, list[str]]] = []
 
     # Helpers ----------------------------------------------------------------
 
@@ -986,6 +1115,10 @@ def _run_triage_menu(
             - If mail has no PDF but at least one ZIP, enters a `y/n` confirm overlay
               asking whether to extract the ZIP. ZIPs are NOT deleted until decision.
         Second `d` press on the same row: download remaining (non-PDF) attachments.
+
+        Plan 5.1-01: in list mode with non-empty selection, bulk-DL every selected
+        row (TUI-05); ZIP-pending rows surface the existing popup one at a time
+        and queue subsequent ZIPs via _bulk_dl_remaining (TUI-06).
         """
         nonlocal last_msg, confirm_zip_idx
         if on_download_current is None:
@@ -994,6 +1127,37 @@ def _run_triage_menu(
             return
         if confirm_zip_idx is not None:
             return  # blocked: resolve confirm prompt first
+
+        # Plan 5.1-01 / TUI-05: bulk path on list-mode selection.
+        if mode == "list" and selected:
+            last_msg = "… exécution en cours"
+            event.app.invalidate()
+            msg, newly_dl, pending_zip_row, pending_zip_names, remaining_zip = (
+                _handle_d_keypress(
+                    on_download_current=on_download_current,
+                    selected=selected,
+                    pdf_done=pdf_done,
+                )
+            )
+            if msg is not None:
+                # The on_download_current callback already mutates items[idx]
+                # via the closure in triage_mailbox._download_current; we only
+                # need to track pdf_done here.
+                for didx in newly_dl:
+                    pdf_done.add(didx)
+                last_msg = msg
+                # TUI-06: surface the first pending ZIP popup; queue the rest.
+                # F2 — _bulk_dl_remaining is list[tuple[int, list[str]]] so the
+                # y/escape/q resume handlers reuse cached names directly without
+                # re-invoking on_download_current at resume time.
+                if pending_zip_row is not None:
+                    confirm_zip_idx = pending_zip_row
+                    confirm_zip_names[:] = pending_zip_names
+                    _bulk_dl_remaining[:] = remaining_zip
+                event.app.invalidate()
+                return
+            # Defensive fall-through (shouldn't reach).
+
         if mode == "read":
             idx = read_idx
         else:
@@ -1085,6 +1249,12 @@ def _run_triage_menu(
             last_msg = f"✗ extract: {exc}"
             confirm_zip_idx = None
             confirm_zip_names.clear()
+            # Plan 5.1-01 / TUI-06: even on extract error, surface the next
+            # queued ZIP so the user doesn't get stuck.
+            if _bulk_dl_remaining:
+                next_idx, next_names = _bulk_dl_remaining.pop(0)
+                confirm_zip_idx = next_idx
+                confirm_zip_names[:] = next_names
             event.app.invalidate()
             return
         if ok:
@@ -1096,6 +1266,14 @@ def _run_triage_menu(
             last_msg = f"✗ extract: {info}"
         confirm_zip_idx = None
         confirm_zip_names.clear()
+        # Plan 5.1-01 / TUI-06: bulk-DL resume. If more ZIPs are queued, surface
+        # the next one immediately. Each entry is (idx, cached_names) — pop the
+        # tuple and reuse the cached names directly (F2 — NO re-fetch via
+        # on_download_current at resume time).
+        if _bulk_dl_remaining:
+            next_idx, next_names = _bulk_dl_remaining.pop(0)
+            confirm_zip_idx = next_idx
+            confirm_zip_names[:] = next_names
         event.app.invalidate()
 
     @kb.add("e")
@@ -1260,6 +1438,12 @@ def _run_triage_menu(
             last_msg = "✗ ZIP ignoré"
             confirm_zip_idx = None
             confirm_zip_names.clear()
+            # Plan 5.1-01 / TUI-06: bulk-DL resume after decline — surface the
+            # next queued ZIP so the user can decline several in a row.
+            if _bulk_dl_remaining:
+                next_idx, next_names = _bulk_dl_remaining.pop(0)
+                confirm_zip_idx = next_idx
+                confirm_zip_names[:] = next_names
             event.app.invalidate()
             return
         if mode == "read":

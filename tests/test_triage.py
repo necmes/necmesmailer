@@ -39,6 +39,7 @@ from sparkcli.triage import (
     PUSH_WORKERS_FALLBACK,
     _build_dl_filename,
     _format_envelope,
+    _handle_d_keypress,
     _handle_e_keypress,
     _handle_p_keypress,
     _make_push_current,
@@ -603,6 +604,218 @@ class TestEDeleteReindexesAfterBulk:
             pushed_done=set(),
         )
         assert new_pdf == {8, 9}
+
+
+# ---------------------------------------------------------------------------
+# _handle_d_keypress — Plan 5.1-01 / TUI-05 + TUI-06 bulk PDF DL with serial ZIP popup
+# ---------------------------------------------------------------------------
+
+
+class TestHandleDKeypressNoSelection:
+    """Empty selection / no callback ⇒ helper returns sentinel; caller falls through."""
+
+    def test_returns_sentinel_when_selected_empty(self):
+        on_dl = MagicMock()
+        msg, downloaded, pending_idx, pending_names, remaining = _handle_d_keypress(
+            on_download_current=on_dl,
+            selected=set(),
+            pdf_done={1, 2},
+        )
+        assert msg is None
+        assert downloaded == []
+        assert pending_idx is None
+        assert pending_names == []
+        assert remaining == []
+        on_dl.assert_not_called()
+
+    def test_returns_sentinel_when_callback_is_none(self):
+        msg, downloaded, pending_idx, pending_names, remaining = _handle_d_keypress(
+            on_download_current=None,
+            selected={0, 1, 2},
+            pdf_done=set(),
+        )
+        assert msg is None
+        assert downloaded == []
+        assert pending_idx is None
+        assert pending_names == []
+        assert remaining == []
+
+
+class TestHandleDKeypressBulkPdfOnly:
+    """TUI-05 first-press semantics: PDF-only DL for rows not in pdf_done."""
+
+    def test_bulk_dl_pdf_only_all_success(self):
+        on_dl = MagicMock(return_value=(True, "ok.pdf", None))
+        msg, downloaded, pending_idx, _, remaining = _handle_d_keypress(
+            on_download_current=on_dl,
+            selected={0, 1, 2},
+            pdf_done=set(),
+        )
+        # F4 denominator = len(work). 3 rows tried, 3 succeeded.
+        assert msg == "✓ DL: 3/3"
+        assert sorted(downloaded) == [0, 1, 2]
+        assert pending_idx is None
+        assert remaining == []
+        # All calls use full=False (PDF-only first-press path).
+        assert on_dl.call_count == 3
+        for call in on_dl.call_args_list:
+            assert call.args[1] is False
+
+    def test_bulk_dl_pdf_only_some_already_done(self):
+        """F4 — selected={0,1,2}+pdf_done={1}→work=[0,2]→"✓ DL: 2/2 (1 déjà fait)"."""
+        on_dl = MagicMock(return_value=(True, "ok.pdf", None))
+        msg, downloaded, pending_idx, _, remaining = _handle_d_keypress(
+            on_download_current=on_dl,
+            selected={0, 1, 2},
+            pdf_done={1},
+        )
+        assert msg == "✓ DL: 2/2 (1 déjà fait)"
+        assert sorted(downloaded) == [0, 2]
+        # idx=1 (already in pdf_done) NOT invoked.
+        called_idxs = sorted(call.args[0] for call in on_dl.call_args_list)
+        assert called_idxs == [0, 2]
+        assert pending_idx is None
+        assert remaining == []
+
+    def test_bulk_dl_pdf_only_some_failure(self):
+        def dl_side(idx: int, full: bool):
+            if idx == 1:
+                return (False, "imap 5xx", None)
+            return (True, "ok.pdf", None)
+
+        on_dl = MagicMock(side_effect=dl_side)
+        msg, downloaded, _, _, _ = _handle_d_keypress(
+            on_download_current=on_dl,
+            selected={0, 1, 2},
+            pdf_done=set(),
+        )
+        assert msg == "⚠ DL: 2/3 (1 échec)"
+        assert sorted(downloaded) == [0, 2]
+
+
+class TestHandleDKeypressBulkRemainingPath:
+    """TUI-05 two-press semantics: selected ⊆ pdf_done → full=True for every row."""
+
+    def test_bulk_dl_all_in_pdf_done_uses_remaining_path(self):
+        on_dl = MagicMock(return_value=(True, "other.docx", None))
+        msg, downloaded, pending_idx, _, remaining = _handle_d_keypress(
+            on_download_current=on_dl,
+            selected={0, 1, 2},
+            pdf_done={0, 1, 2},
+        )
+        assert msg == "✓ DL all: 3/3"
+        # Every call uses full=True.
+        assert on_dl.call_count == 3
+        for call in on_dl.call_args_list:
+            assert call.args[1] is True
+        assert pending_idx is None
+        assert remaining == []
+
+    def test_bulk_dl_mixed_pdf_done_uses_pdf_only_path(self):
+        """One in pdf_done + two fresh → still PDF-only path (not all in pdf_done)."""
+        on_dl = MagicMock(return_value=(True, "ok.pdf", None))
+        msg, downloaded, _, _, _ = _handle_d_keypress(
+            on_download_current=on_dl,
+            selected={0, 1, 2},
+            pdf_done={0},
+        )
+        assert msg == "✓ DL: 2/2 (1 déjà fait)"
+        # full=False for both calls
+        for call in on_dl.call_args_list:
+            assert call.args[1] is False
+
+
+class TestHandleDKeypressBulkZipPendingSerialPopup:
+    """TUI-06 — serial ZIP-confirm popup. F2 — remaining_zip carries tuples not bare idxs."""
+
+    def test_bulk_dl_zip_pending_yields_popup_for_first_pending_row(self):
+        """One ZIP-pending row in {0,1,2}: 0+2 download, 1 surfaces popup."""
+
+        def dl_side(idx: int, full: bool):
+            if idx == 1:
+                return (True, "", ["x.zip"])
+            return (True, "ok.pdf", None)
+
+        on_dl = MagicMock(side_effect=dl_side)
+        msg, downloaded, pending_idx, pending_names, remaining = _handle_d_keypress(
+            on_download_current=on_dl,
+            selected={0, 1, 2},
+            pdf_done=set(),
+        )
+        # 2 succeeded as plain PDFs, 1 is ZIP-pending, F4 denom = len(work) = 3.
+        assert msg == "✓ DL: 2/3 (1 ZIP en attente)"
+        assert sorted(downloaded) == [0, 2]
+        assert pending_idx == 1
+        assert pending_names == ["x.zip"]
+        # Only one ZIP — no remaining queued.
+        assert remaining == []
+
+    def test_bulk_dl_multiple_zip_pending_serializes_one_at_a_time(self):
+        """Two ZIP-pending rows: surface idx=1 first, queue (2, [...]) for resume."""
+
+        def dl_side(idx: int, full: bool):
+            if idx == 1:
+                return (True, "", ["a.zip"])
+            if idx == 2:
+                return (True, "", ["b.zip"])
+            return (True, "ok.pdf", None)
+
+        on_dl = MagicMock(side_effect=dl_side)
+        msg, downloaded, pending_idx, pending_names, remaining = _handle_d_keypress(
+            on_download_current=on_dl,
+            selected={0, 1, 2, 3},
+            pdf_done=set(),
+        )
+        # 2 PDFs (idx 0, 3), 2 ZIP-pending (idx 1, 2). denom=len(work)=4.
+        assert msg == "✓ DL: 2/4 (2 ZIP en attente)"
+        assert sorted(downloaded) == [0, 3]
+        assert pending_idx == 1
+        assert pending_names == ["a.zip"]
+        # F2 — remaining is list[tuple[int, list[str]]], not list[int].
+        assert remaining == [(2, ["b.zip"])]
+
+    def test_handle_d_keypress_remaining_zip_carries_idx_and_names_tuples(self):
+        """F2 explicit — assert tuple shape and cached-names preservation."""
+
+        def dl_side(idx: int, full: bool):
+            if idx == 1:
+                return (True, "", ["one.zip", "second.zip"])
+            if idx == 3:
+                return (True, "", ["another.zip"])
+            return (True, "ok.pdf", None)
+
+        on_dl = MagicMock(side_effect=dl_side)
+        _, _, pending_idx, pending_names, remaining = _handle_d_keypress(
+            on_download_current=on_dl,
+            selected={1, 2, 3},
+            pdf_done=set(),
+        )
+        assert pending_idx == 1
+        assert pending_names == ["one.zip", "second.zip"]
+        # remaining: list[tuple[int, list[str]]] — idx + cached names per F2.
+        assert remaining == [(3, ["another.zip"])]
+
+
+class TestHandleDKeypressBulkExceptionIsolation:
+    """T-05.1-01-02 — one row raising does NOT abort the pool."""
+
+    def test_bulk_dl_one_row_raises_does_not_abort_pool(self):
+        from sparkcli.mail import MailAdapterError
+
+        def dl_side(idx: int, full: bool):
+            if idx == 1:
+                raise MailAdapterError("connection reset")
+            return (True, "ok.pdf", None)
+
+        on_dl = MagicMock(side_effect=dl_side)
+        msg, downloaded, _, _, _ = _handle_d_keypress(
+            on_download_current=on_dl,
+            selected={0, 1, 2},
+            pdf_done=set(),
+        )
+        assert "2/3" in msg
+        assert "1 échec" in msg
+        assert sorted(downloaded) == [0, 2]
 
 
 # ---------------------------------------------------------------------------
