@@ -718,6 +718,7 @@ source = { editable = "." }
 dependencies = [
     { name = "anthropic" },
     { name = "html2text" },
+    { name = "httpx" },
     { name = "keyring" },
     { name = "ollama" },
     { name = "prompt-toolkit" },
@@ -738,6 +739,7 @@ dev = [
 requires-dist = [
     { name = "anthropic", specifier = ">=0.101,<1.0" },
     { name = "html2text", specifier = ">=2024.2.26" },
+    { name = "httpx", specifier = ">=0.25,<1.0" },
     { name = "keyring", specifier = ">=25.7,<26.0" },
     { name = "ollama", specifier = ">=0.6,<1.0" },
     { name = "prompt-toolkit", specifier = ">=3.0.52" },

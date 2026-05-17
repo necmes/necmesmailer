@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 import keyring
-from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -38,6 +38,9 @@ class MailboxConfig(BaseModel):
             "IMAP archive folder. Locale-dependent: '[Gmail]/Tous les messages' for French Gmail."
         ),
     )
+    # Phase 5 / CFG-06: per-mailbox sink opt-in. Token itself stored in env or keyring
+    # per D-10 (never in TOML). None = Pennylane disabled for this mailbox.
+    pennylane_token_source: Literal["env", "keyring"] | None = None
 
 
 class LLMConfig(BaseModel):
@@ -51,6 +54,20 @@ class LLMConfig(BaseModel):
     ollama_host: str = "http://localhost:11434"
     claude_model: str = "claude-haiku-4-5"
     claude_api_key: SecretStr | None = None  # populated from env ANTHROPIC_API_KEY
+
+
+class PennylaneConfig(BaseModel):
+    """Pennylane API client configuration (CFG-07).
+
+    Phase 5 / D-17: sandbox and production share the same base URL — only credentials
+    differ (verified empirically by Wave-0 spike 2026-05-17 against the real sandbox).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    base_url: str = "https://app.pennylane.com/api/external/v2"
+    # D-20: conservative pool size under the observed 25 req / 5s rate limit
+    # (Wave-0 spike confirmed `ratelimit-limit: 25` on every response).
+    bulk_push_workers: int = 4
 
 
 class OutputConfig(BaseModel):
@@ -77,6 +94,7 @@ class SparkCliSettings(BaseSettings):
 
     mailboxes: list[MailboxConfig]  # REQUIRED — no default
     llm: LLMConfig = LLMConfig()
+    pennylane: PennylaneConfig = PennylaneConfig()
     output: OutputConfig = OutputConfig()
     triage: TriageConfig = TriageConfig()
     state_db_path: Path = Path("~/.sparkcli/state.db").expanduser()
@@ -158,9 +176,7 @@ def load_settings(config_path: Path | None = None) -> SparkCliSettings:
 
     except Exception as exc:
         # Catch pydantic ValidationError, TOMLDecodeError, and any other parse failure
-        raise ConfigError(
-            f"failed to load config from {resolved}: {exc}"
-        ) from exc
+        raise ConfigError(f"failed to load config from {resolved}: {exc}") from exc
 
 
 def get_mailbox_password(mailbox: MailboxConfig) -> str | None:
@@ -175,4 +191,23 @@ def get_mailbox_password(mailbox: MailboxConfig) -> str | None:
         return keyring.get_password("sparkcli", f"mailbox:{mailbox.name}:app-password")
     # env path
     env_var = f"SPARKCLI_{mailbox.name.upper()}_APP_PASSWORD"
+    return os.environ.get(env_var)
+
+
+def get_mailbox_pennylane_token(mailbox: MailboxConfig) -> str | None:
+    """Resolve the Pennylane API token for a mailbox without ever logging it (T-05-01-01).
+
+    Returns None when:
+      - ``pennylane_token_source`` is None (mailbox is not Pennylane-enabled), OR
+      - source is set but env var / keyring entry is missing.
+
+    Token storage backends per D-10:
+      env:     ``SPARKCLI_<NAME_UPPER>_PENNYLANE_TOKEN``
+      keyring: service=``sparkcli``, account=``pennylane:<mailbox.name>:api-token``
+    """
+    if mailbox.pennylane_token_source is None:
+        return None
+    if mailbox.pennylane_token_source == "keyring":
+        return keyring.get_password("sparkcli", f"pennylane:{mailbox.name}:api-token")
+    env_var = f"SPARKCLI_{mailbox.name.upper()}_PENNYLANE_TOKEN"
     return os.environ.get(env_var)
