@@ -5,12 +5,10 @@ RED phase: all tests will fail until src/sparkcli/setup.py + cli.py wiring are i
 
 from __future__ import annotations
 
-import os
 import stat
-import subprocess
 import tomllib
 from pathlib import Path
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from typer.testing import CliRunner
@@ -42,7 +40,8 @@ def _make_config_with_mailbox(tmp_path: Path) -> Path:
         "\n"
         "[llm]\n"
         'backend = "ollama"\n'
-        'ollama_text_model = "qwen2.5:7b"\n''ollama_vision_model = "qwen2.5vl:7b"\n'
+        'ollama_text_model = "qwen2.5:7b"\n'
+        'ollama_vision_model = "qwen2.5vl:7b"\n'
         'ollama_host = "http://localhost:11434"\n'
         'claude_model = "claude-haiku-4-5"\n'
         "\n"
@@ -62,7 +61,9 @@ def _make_config_with_mailbox(tmp_path: Path) -> Path:
 # ---------------------------------------------------------------------------
 
 
-def test_init_creates_config_file_at_default_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_init_creates_config_file_at_default_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """init creates config.toml at ~/.config/sparkcli/config.toml (via HOME monkeypatch)."""
     monkeypatch.setenv("HOME", str(tmp_path))
     expected = tmp_path / ".config" / "sparkcli" / "config.toml"
@@ -80,7 +81,9 @@ def test_init_creates_parent_dir_if_missing(tmp_path: Path) -> None:
     assert cfg_path.exists()
 
 
-def test_init_creates_state_db_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_init_creates_state_db_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """init creates ~/.sparkcli/ for state.db."""
     monkeypatch.setenv("HOME", str(tmp_path))
     result = runner.invoke(app, ["init"])
@@ -113,7 +116,9 @@ def test_init_force_overwrites_existing(tmp_path: Path) -> None:
     assert "mailboxes" in content
 
 
-def test_init_writes_valid_toml_loadable_by_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_init_writes_valid_toml_loadable_by_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """init writes a TOML file that can be parsed (even with empty mailboxes)."""
     cfg_path = tmp_path / "config.toml"
     result = runner.invoke(app, ["init", "--config", str(cfg_path)])
@@ -152,11 +157,16 @@ def test_add_validates_name_regex(tmp_path: Path) -> None:
         app,
         [
             "add",
-            "--config", str(cfg),
-            "--name", "Boite 1",
-            "--email", "test@gmail.com",
-            "--password", "abcdefghijklmnop",
-            "--source", "env",
+            "--config",
+            str(cfg),
+            "--name",
+            "Boite 1",
+            "--email",
+            "test@gmail.com",
+            "--password",
+            "abcdefghijklmnop",
+            "--source",
+            "env",
         ],
     )
     assert result.exit_code != 0, result.output
@@ -168,11 +178,16 @@ def test_add_validates_name_regex(tmp_path: Path) -> None:
         app,
         [
             "add",
-            "--config", str(cfg),
-            "--name", "boite1",
-            "--email", "test@gmail.com",
-            "--password", "abcdefghijklmnop",
-            "--source", "env",
+            "--config",
+            str(cfg),
+            "--name",
+            "boite1",
+            "--email",
+            "test@gmail.com",
+            "--password",
+            "abcdefghijklmnop",
+            "--source",
+            "env",
         ],
     )
     # Should not fail on name validation (may succeed or fail on other grounds)
@@ -190,11 +205,16 @@ def test_add_validates_password_length_16_after_strip_spaces(tmp_path: Path) -> 
         app,
         [
             "add",
-            "--config", str(cfg),
-            "--name", "boite1",
-            "--email", "test@gmail.com",
-            "--password", "abcdefghijklmno",  # 15 chars
-            "--source", "env",
+            "--config",
+            str(cfg),
+            "--name",
+            "boite1",
+            "--email",
+            "test@gmail.com",
+            "--password",
+            "abcdefghijklmno",  # 15 chars
+            "--source",
+            "env",
         ],
     )
     assert result.exit_code != 0, result.output
@@ -206,11 +226,16 @@ def test_add_validates_password_length_16_after_strip_spaces(tmp_path: Path) -> 
         app,
         [
             "add",
-            "--config", str(cfg),
-            "--name", "boite1",
-            "--email", "test@gmail.com",
-            "--password", "abcd efgh ijkl mnop",  # 16 chars + spaces → stripped = 16
-            "--source", "env",
+            "--config",
+            str(cfg),
+            "--name",
+            "boite1",
+            "--email",
+            "test@gmail.com",
+            "--password",
+            "abcd efgh ijkl mnop",  # 16 chars + spaces → stripped = 16
+            "--source",
+            "env",
         ],
     )
     # Should NOT fail on password length (may succeed or fail for other reasons)
@@ -218,25 +243,37 @@ def test_add_validates_password_length_16_after_strip_spaces(tmp_path: Path) -> 
     assert "16" not in combined_spaced or "password" not in combined_spaced.lower()
 
 
-def test_add_rejects_duplicate_name(tmp_path: Path) -> None:
-    """add exits with error when a mailbox with the given name already exists."""
+def test_add_duplicate_name_routes_to_pennylane_attach_prompt(tmp_path: Path) -> None:
+    """Phase 5 D-09: duplicate-name no longer raises — routes to Pennylane attach prompt.
+
+    Previously raised ``ValueError("Mailbox 'X' already exists.")``. Now the
+    Gmail block is skipped and the user is offered the Pennylane attach flow.
+    """
     cfg = _make_config_with_mailbox(tmp_path)
 
+    # Decline the Pennylane prompt with 'n' so the test asserts the routing only.
     result = runner.invoke(
         app,
         [
             "add",
-            "--config", str(cfg),
-            "--name", "existing",
-            "--email", "other@gmail.com",
-            "--password", "abcdefghijklmnop",
-            "--source", "env",
+            "--config",
+            str(cfg),
+            "--name",
+            "existing",
+            "--email",
+            "other@gmail.com",
+            "--password",
+            "abcdefghijklmnop",
+            "--source",
+            "env",
         ],
+        input="n\n",
     )
-    assert result.exit_code != 0, result.output
+    # New behavior: routed to Pennylane attach (exit 0, prompt visible).
+    assert result.exit_code == 0, result.output
     combined = (result.stdout or "") + (result.stderr or "")
     assert "existing" in combined
-    assert "already" in combined.lower()
+    assert "Pennylane" in combined or "pennylane" in combined
 
 
 # ---------------------------------------------------------------------------
@@ -255,12 +292,18 @@ def test_add_keyring_invokes_security_with_correct_argv(tmp_path: Path) -> None:
             app,
             [
                 "add",
-                "--config", str(cfg),
-                "--name", "boite1",
-                "--email", "alice@gmail.com",
-                "--password", "abcdefghijklmnop",
-                "--source", "keyring",
+                "--config",
+                str(cfg),
+                "--name",
+                "boite1",
+                "--email",
+                "alice@gmail.com",
+                "--password",
+                "abcdefghijklmnop",
+                "--source",
+                "keyring",
             ],
+            input="n\n",  # decline post-Gmail Pennylane prompt (D-08)
         )
     assert result.exit_code == 0, result.output
 
@@ -272,9 +315,12 @@ def test_add_keyring_invokes_security_with_correct_argv(tmp_path: Path) -> None:
     assert cmd == [
         "security",
         "add-generic-password",
-        "-s", "sparkcli-boite1",
-        "-a", "alice@gmail.com",
-        "-w", "abcdefghijklmnop",
+        "-s",
+        "sparkcli-boite1",
+        "-a",
+        "alice@gmail.com",
+        "-w",
+        "abcdefghijklmnop",
         "-U",
     ]
     # shell=True must never be used
@@ -292,12 +338,18 @@ def test_add_env_appends_to_env_file_with_chmod_600(tmp_path: Path) -> None:
             app,
             [
                 "add",
-                "--config", str(cfg),
-                "--name", "boite1",
-                "--email", "alice@gmail.com",
-                "--password", "abcdefghijklmnop",
-                "--source", "env",
+                "--config",
+                str(cfg),
+                "--name",
+                "boite1",
+                "--email",
+                "alice@gmail.com",
+                "--password",
+                "abcdefghijklmnop",
+                "--source",
+                "env",
             ],
+            input="n\n",  # decline post-Gmail Pennylane prompt (D-08)
         )
     assert result.exit_code == 0, result.output
 
@@ -326,12 +378,18 @@ def test_add_appends_mailbox_block_to_toml(tmp_path: Path) -> None:
             app,
             [
                 "add",
-                "--config", str(cfg),
-                "--name", "boite1",
-                "--email", "alice@gmail.com",
-                "--password", "abcdefghijklmnop",
-                "--source", "env",
+                "--config",
+                str(cfg),
+                "--name",
+                "boite1",
+                "--email",
+                "alice@gmail.com",
+                "--password",
+                "abcdefghijklmnop",
+                "--source",
+                "env",
             ],
+            input="n\n",  # decline post-Gmail Pennylane prompt (D-08)
         )
     assert result.exit_code == 0, result.output
 
@@ -347,7 +405,9 @@ def test_add_appends_mailbox_block_to_toml(tmp_path: Path) -> None:
     assert mb["imap_port"] == 993
 
 
-def test_add_french_locale_sets_archive_folder_tous_les_messages(tmp_path: Path) -> None:
+def test_add_french_locale_sets_archive_folder_tous_les_messages(
+    tmp_path: Path,
+) -> None:
     """add --french-locale sets gmail_archive_folder to '[Gmail]/Tous les messages'."""
     cfg = tmp_path / "config.toml"
     runner.invoke(app, ["init", "--config", str(cfg)])
@@ -357,13 +417,19 @@ def test_add_french_locale_sets_archive_folder_tous_les_messages(tmp_path: Path)
             app,
             [
                 "add",
-                "--config", str(cfg),
-                "--name", "boite1",
-                "--email", "alice@gmail.com",
-                "--password", "abcdefghijklmnop",
-                "--source", "env",
+                "--config",
+                str(cfg),
+                "--name",
+                "boite1",
+                "--email",
+                "alice@gmail.com",
+                "--password",
+                "abcdefghijklmnop",
+                "--source",
+                "env",
                 "--french-locale",
             ],
+            input="n\n",  # decline post-Gmail Pennylane prompt (D-08)
         )
     assert result.exit_code == 0, result.output
 
@@ -388,12 +454,18 @@ def test_add_regenerates_himalaya_toml(tmp_path: Path) -> None:
             app,
             [
                 "add",
-                "--config", str(cfg),
-                "--name", "boite1",
-                "--email", "alice@gmail.com",
-                "--password", "abcdefghijklmnop",
-                "--source", "env",
+                "--config",
+                str(cfg),
+                "--name",
+                "boite1",
+                "--email",
+                "alice@gmail.com",
+                "--password",
+                "abcdefghijklmnop",
+                "--source",
+                "env",
             ],
+            input="n\n",  # decline post-Gmail Pennylane prompt (D-08)
         )
     assert result.exit_code == 0, result.output
     mock_write.assert_called_once()
@@ -415,12 +487,18 @@ def test_add_never_logs_password(tmp_path: Path, capsys) -> None:
             app,
             [
                 "add",
-                "--config", str(cfg),
-                "--name", "boite1",
-                "--email", "alice@gmail.com",
-                "--password", secret,
-                "--source", "env",
+                "--config",
+                str(cfg),
+                "--name",
+                "boite1",
+                "--email",
+                "alice@gmail.com",
+                "--password",
+                secret,
+                "--source",
+                "env",
             ],
+            input="n\n",  # decline post-Gmail Pennylane prompt (D-08)
         )
     combined = (result.stdout or "") + (result.stderr or "")
     assert secret not in combined, "Password must NEVER appear in terminal output"
@@ -431,7 +509,9 @@ def test_add_never_logs_password(tmp_path: Path, capsys) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_add_password_source_env_creates_dotenv_with_correct_var_name(tmp_path: Path) -> None:
+def test_add_password_source_env_creates_dotenv_with_correct_var_name(
+    tmp_path: Path,
+) -> None:
     """Env var name for mailbox 'my_acct' must be SPARKCLI_MY_ACCT_APP_PASSWORD."""
     cfg = tmp_path / "config.toml"
     runner.invoke(app, ["init", "--config", str(cfg)])
@@ -441,12 +521,18 @@ def test_add_password_source_env_creates_dotenv_with_correct_var_name(tmp_path: 
             app,
             [
                 "add",
-                "--config", str(cfg),
-                "--name", "my_acct",
-                "--email", "myacct@gmail.com",
-                "--password", "abcdefghijklmnop",
-                "--source", "env",
+                "--config",
+                str(cfg),
+                "--name",
+                "my_acct",
+                "--email",
+                "myacct@gmail.com",
+                "--password",
+                "abcdefghijklmnop",
+                "--source",
+                "env",
             ],
+            input="n\n",  # decline post-Gmail Pennylane prompt (D-08)
         )
     assert result.exit_code == 0, result.output
     env_file = cfg.parent / ".env"
@@ -465,3 +551,401 @@ def test_help_lists_init_and_add_commands() -> None:
     assert result.exit_code == 0, result.output
     assert "init" in result.stdout
     assert "add" in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Phase 5 / Plan 05-02 — Pennylane prompt after new-mailbox Gmail success (D-08)
+# ---------------------------------------------------------------------------
+
+
+def test_add_prompts_for_pennylane_after_gmail_success_user_declines(
+    tmp_path: Path,
+) -> None:
+    """D-08: user declines the post-Gmail Pennylane prompt → exit 0, no Pennylane state.
+
+    No pennylane_token_source in TOML; no SPARKCLI_*_PENNYLANE_TOKEN in .env.
+    """
+    cfg = tmp_path / "config.toml"
+    runner.invoke(app, ["init", "--config", str(cfg)])
+
+    with patch("sparkcli.setup.write_himalaya_config"):
+        result = runner.invoke(
+            app,
+            [
+                "add",
+                "--config",
+                str(cfg),
+                "--name",
+                "boite1",
+                "--email",
+                "alice@gmail.com",
+                "--password",
+                "abcdefghijklmnop",
+                "--source",
+                "env",
+            ],
+            input="n\n",  # decline Pennylane prompt
+        )
+    assert result.exit_code == 0, result.output
+    parsed = tomllib.loads(cfg.read_text(encoding="utf-8"))
+    mb = parsed["mailboxes"][0]
+    assert "pennylane_token_source" not in mb
+    env_file = cfg.parent / ".env"
+    content = env_file.read_text(encoding="utf-8") if env_file.exists() else ""
+    assert "PENNYLANE_TOKEN" not in content
+
+
+def test_add_prompts_for_pennylane_after_gmail_success_user_accepts_env(
+    tmp_path: Path,
+) -> None:
+    """D-08: user accepts Pennylane with env-source → TOML + .env populated, chmod 0o600 preserved."""
+    cfg = tmp_path / "config.toml"
+    runner.invoke(app, ["init", "--config", str(cfg)])
+
+    with patch("sparkcli.setup.write_himalaya_config"):
+        result = runner.invoke(
+            app,
+            [
+                "add",
+                "--config",
+                str(cfg),
+                "--name",
+                "boite1",
+                "--email",
+                "alice@gmail.com",
+                "--password",
+                "abcdefghijklmnop",
+                "--source",
+                "env",
+            ],
+            input="y\npnly-test-token-DO-NOT-LEAK\nenv\n",
+        )
+    assert result.exit_code == 0, result.output
+    parsed = tomllib.loads(cfg.read_text(encoding="utf-8"))
+    mb = parsed["mailboxes"][0]
+    assert mb["pennylane_token_source"] == "env"
+    env_file = cfg.parent / ".env"
+    content = env_file.read_text(encoding="utf-8")
+    assert "SPARKCLI_BOITE1_PENNYLANE_TOKEN=pnly-test-token-DO-NOT-LEAK" in content
+    # .env still chmod 0o600 (app password line + pennylane line)
+    mode = stat.S_IMODE(env_file.stat().st_mode)
+    assert mode == 0o600, f"Expected 0o600, got {oct(mode)}"
+
+
+def test_add_prompts_for_pennylane_after_gmail_success_user_accepts_keyring(
+    tmp_path: Path,
+) -> None:
+    """D-08 + D-10: user accepts Pennylane with keyring → security argv matches config.py resolver."""
+    cfg = tmp_path / "config.toml"
+    runner.invoke(app, ["init", "--config", str(cfg)])
+
+    recorded_calls: list = []
+
+    def _fake_run(argv, *args, **kwargs):
+        recorded_calls.append(argv)
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    with (
+        patch("sparkcli.setup.subprocess.run", side_effect=_fake_run),
+        patch("sparkcli.setup.write_himalaya_config"),
+    ):
+        result = runner.invoke(
+            app,
+            [
+                "add",
+                "--config",
+                str(cfg),
+                "--name",
+                "boite1",
+                "--email",
+                "alice@gmail.com",
+                "--password",
+                "abcdefghijklmnop",
+                "--source",
+                "env",
+            ],
+            input="y\npnly-tk-keyring\nkeyring\n",
+        )
+    assert result.exit_code == 0, result.output
+    parsed = tomllib.loads(cfg.read_text(encoding="utf-8"))
+    mb = parsed["mailboxes"][0]
+    assert mb["pennylane_token_source"] == "keyring"
+    # The Pennylane keyring call must match config.py:
+    # keyring.get_password("sparkcli", "pennylane:boite1:api-token")
+    pennylane_call = next(
+        (
+            argv
+            for argv in recorded_calls
+            if isinstance(argv, list)
+            and "security" in argv
+            and "pennylane:boite1:api-token" in argv
+        ),
+        None,
+    )
+    assert pennylane_call is not None, (
+        f"No pennylane keyring call captured. Got: {recorded_calls}"
+    )
+    assert pennylane_call == [
+        "security",
+        "add-generic-password",
+        "-s",
+        "sparkcli",
+        "-a",
+        "pennylane:boite1:api-token",
+        "-w",
+        "pnly-tk-keyring",
+        "-U",
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Phase 5 / Plan 05-02 — Existing-mailbox attach-mode (D-09)
+# ---------------------------------------------------------------------------
+
+
+def test_add_existing_name_attaches_pennylane_without_gmail_reprompt(
+    tmp_path: Path,
+) -> None:
+    """D-09: sparkcli add <existing-name> skips Gmail entirely, jumps to Pennylane prompt."""
+    cfg = _make_config_with_mailbox(tmp_path)
+
+    with patch("sparkcli.setup.write_himalaya_config"):
+        result = runner.invoke(
+            app,
+            ["add", "--config", str(cfg), "--name", "existing"],
+            input="y\npnly-attach-tk\nenv\n",
+        )
+    assert result.exit_code == 0, result.output
+    parsed = tomllib.loads(cfg.read_text(encoding="utf-8"))
+    # Find the existing mailbox (should be only one)
+    existing = next(mb for mb in parsed["mailboxes"] if mb["name"] == "existing")
+    assert existing["pennylane_token_source"] == "env"
+    # Original Gmail fields unchanged
+    assert existing["email"] == "existing@gmail.com"
+    assert existing["password_source"] == "keyring"
+    # .env has the token
+    env_file = cfg.parent / ".env"
+    assert env_file.exists()
+    content = env_file.read_text(encoding="utf-8")
+    assert "SPARKCLI_EXISTING_PENNYLANE_TOKEN=pnly-attach-tk" in content
+
+
+def test_add_existing_name_skipping_pennylane_is_a_noop(tmp_path: Path) -> None:
+    """D-09: user declines Pennylane → exit 0, no changes to TOML, no .env."""
+    cfg = _make_config_with_mailbox(tmp_path)
+    original_text = cfg.read_text(encoding="utf-8")
+
+    result = runner.invoke(
+        app,
+        ["add", "--config", str(cfg), "--name", "existing"],
+        input="n\n",
+    )
+    assert result.exit_code == 0, result.output
+    # TOML unchanged
+    assert cfg.read_text(encoding="utf-8") == original_text
+
+
+def test_add_pennylane_existing_mailbox_preserves_other_mailboxes(
+    tmp_path: Path,
+) -> None:
+    """D-09 + T-05-02-05: TOML rewrite must not damage neighbor mailboxes."""
+    cfg = tmp_path / "config.toml"
+    runner.invoke(app, ["init", "--config", str(cfg)])
+    # Add two mailboxes
+    with patch("sparkcli.setup.write_himalaya_config"):
+        runner.invoke(
+            app,
+            [
+                "add",
+                "--config",
+                str(cfg),
+                "--name",
+                "boite1",
+                "--email",
+                "a@gmail.com",
+                "--password",
+                "abcdefghijklmnop",
+                "--source",
+                "env",
+            ],
+            input="n\n",  # decline pennylane during initial add
+        )
+        runner.invoke(
+            app,
+            [
+                "add",
+                "--config",
+                str(cfg),
+                "--name",
+                "boite2",
+                "--email",
+                "b@gmail.com",
+                "--password",
+                "abcdefghijklmnop",
+                "--source",
+                "env",
+            ],
+            input="n\n",
+        )
+    parsed_before = tomllib.loads(cfg.read_text(encoding="utf-8"))
+    boite2_before = next(
+        mb for mb in parsed_before["mailboxes"] if mb["name"] == "boite2"
+    )
+
+    # Attach Pennylane to boite1 only
+    with patch("sparkcli.setup.write_himalaya_config"):
+        result = runner.invoke(
+            app,
+            ["add", "--config", str(cfg), "--name", "boite1"],
+            input="y\npnly-only-boite1\nenv\n",
+        )
+    assert result.exit_code == 0, result.output
+
+    parsed_after = tomllib.loads(cfg.read_text(encoding="utf-8"))
+    boite1_after = next(
+        mb for mb in parsed_after["mailboxes"] if mb["name"] == "boite1"
+    )
+    boite2_after = next(
+        mb for mb in parsed_after["mailboxes"] if mb["name"] == "boite2"
+    )
+    assert boite1_after["pennylane_token_source"] == "env"
+    # boite2 untouched
+    assert "pennylane_token_source" not in boite2_after
+    assert boite2_after == boite2_before
+
+
+def test_add_pennylane_existing_mailbox_validates_name(tmp_path: Path) -> None:
+    """T-05-02-05: name regex must run BEFORE TOML mutation when attaching to existing mailbox."""
+    cfg = _make_config_with_mailbox(tmp_path)
+    original = cfg.read_text(encoding="utf-8")
+
+    result = runner.invoke(
+        app,
+        ["add", "--config", str(cfg), "--name", "../etc"],
+    )
+    assert result.exit_code == 2, result.output
+    combined = (result.stdout or "") + (result.stderr or "")
+    assert "invalid" in combined.lower() or "name" in combined.lower()
+    # TOML unchanged
+    assert cfg.read_text(encoding="utf-8") == original
+
+
+# ---------------------------------------------------------------------------
+# Phase 5 / Plan 05-02 — Token-leak regression (T-05-02-04)
+# ---------------------------------------------------------------------------
+
+
+def test_add_pennylane_token_never_logged_on_error(tmp_path: Path) -> None:
+    """T-05-02-04: Pennylane token MUST NOT appear in stdout/stderr on any path."""
+    cfg = tmp_path / "config.toml"
+    runner.invoke(app, ["init", "--config", str(cfg)])
+    secret_token = "pnly-tk-NEVER-LOG-ME"
+
+    with patch("sparkcli.setup.write_himalaya_config"):
+        result = runner.invoke(
+            app,
+            [
+                "add",
+                "--config",
+                str(cfg),
+                "--name",
+                "boite1",
+                "--email",
+                "alice@gmail.com",
+                "--password",
+                "abcdefghijklmnop",
+                "--source",
+                "env",
+            ],
+            # Third input is an invalid source forcing the error path
+            input=f"y\n{secret_token}\nINVALID_SOURCE\n",
+        )
+    combined = (result.stdout or "") + (result.stderr or "")
+    assert secret_token not in combined, (
+        f"Pennylane token leaked to output: {combined[:500]}"
+    )
+
+
+def test_add_env_appends_pennylane_token_to_env_file(tmp_path: Path) -> None:
+    """T-05-02-04: env var line is APPENDED (does not overwrite app-password) and chmod 0o600 preserved."""
+    cfg = tmp_path / "config.toml"
+    runner.invoke(app, ["init", "--config", str(cfg)])
+
+    with patch("sparkcli.setup.write_himalaya_config"):
+        result = runner.invoke(
+            app,
+            [
+                "add",
+                "--config",
+                str(cfg),
+                "--name",
+                "boite1",
+                "--email",
+                "alice@gmail.com",
+                "--password",
+                "abcdefghijklmnop",
+                "--source",
+                "env",
+            ],
+            input="y\npnly-tk-env\nenv\n",
+        )
+    assert result.exit_code == 0, result.output
+    env_file = cfg.parent / ".env"
+    content = env_file.read_text(encoding="utf-8")
+    # Both lines present
+    assert "SPARKCLI_BOITE1_APP_PASSWORD=abcdefghijklmnop" in content
+    assert "SPARKCLI_BOITE1_PENNYLANE_TOKEN=pnly-tk-env" in content
+    # chmod preserved
+    mode = stat.S_IMODE(env_file.stat().st_mode)
+    assert mode == 0o600, f"Expected 0o600, got {oct(mode)}"
+
+
+def test_add_keyring_invokes_security_for_pennylane(tmp_path: Path) -> None:
+    """D-10: pennylane keyring call uses service='sparkcli', account='pennylane:<name>:api-token'."""
+    cfg = tmp_path / "config.toml"
+    runner.invoke(app, ["init", "--config", str(cfg)])
+    recorded_calls: list = []
+
+    def _fake_run(argv, *args, **kwargs):
+        recorded_calls.append(argv)
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    with (
+        patch("sparkcli.setup.subprocess.run", side_effect=_fake_run),
+        patch("sparkcli.setup.write_himalaya_config"),
+    ):
+        result = runner.invoke(
+            app,
+            [
+                "add",
+                "--config",
+                str(cfg),
+                "--name",
+                "boite1",
+                "--email",
+                "alice@gmail.com",
+                "--password",
+                "abcdefghijklmnop",
+                "--source",
+                "env",
+            ],
+            input="y\npnly-tk-keyring\nkeyring\n",
+        )
+    assert result.exit_code == 0, result.output
+    pennylane_calls = [
+        argv
+        for argv in recorded_calls
+        if isinstance(argv, list) and "pennylane:boite1:api-token" in argv
+    ]
+    assert len(pennylane_calls) == 1
+    assert pennylane_calls[0] == [
+        "security",
+        "add-generic-password",
+        "-s",
+        "sparkcli",
+        "-a",
+        "pennylane:boite1:api-token",
+        "-w",
+        "pnly-tk-keyring",
+        "-U",
+    ]

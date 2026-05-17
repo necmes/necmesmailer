@@ -21,7 +21,12 @@ from sparkcli.runner import (
     UserCancelledError,
     run_pipeline,
 )
-from sparkcli.setup import add_mailbox, init_config
+from sparkcli.setup import (
+    add_mailbox,
+    add_pennylane_to_mailbox,
+    init_config,
+    mailbox_exists,
+)
 from sparkcli.state import init_db
 from sparkcli.triage import grab_mailbox, triage_mailbox
 
@@ -73,7 +78,10 @@ def init(
     ] = None,
     force: Annotated[
         bool,
-        typer.Option("--force", help="Overwrite existing config (DANGER: loses existing mailboxes)."),
+        typer.Option(
+            "--force",
+            help="Overwrite existing config (DANGER: loses existing mailboxes).",
+        ),
     ] = False,
 ) -> None:
     """Create config dir + starter config.toml + state dir. Run once before `sparkcli add`."""
@@ -109,11 +117,17 @@ def add(
     ] = None,
     password: Annotated[
         str | None,
-        typer.Option("--password", "-p", help="16-char Gmail App Password (prefer interactive prompt)."),
+        typer.Option(
+            "--password",
+            "-p",
+            help="16-char Gmail App Password (prefer interactive prompt).",
+        ),
     ] = None,
     source: Annotated[
         str | None,
-        typer.Option("--source", "-s", help="Secret storage: keyring (default) or env."),
+        typer.Option(
+            "--source", "-s", help="Secret storage: keyring (default) or env."
+        ),
     ] = None,
     french_locale: Annotated[
         bool,
@@ -123,8 +137,21 @@ def add(
         ),
     ] = False,
 ) -> None:
-    """Register a Gmail mailbox: store App Password + append config + regenerate himalaya.toml."""
-    cfg_path = Path(config).expanduser() if config is not None else _DEFAULT_CONFIG.expanduser()
+    """Register a Gmail mailbox: store App Password + append config + regenerate himalaya.toml.
+
+    Phase 5 (D-08): after the Gmail block succeeds, prompts to attach a Pennylane
+    workspace to the mailbox. Decline = exit 0, accept = store token via env/keyring
+    + write ``pennylane_token_source`` to the matching ``[[mailboxes]]`` block.
+
+    Phase 5 (D-09): if ``--name`` matches an existing mailbox, ALL Gmail prompts
+    are skipped — the flow goes directly to the Pennylane prompt so users can
+    attach Pennylane to an existing mailbox without manual TOML editing.
+    """
+    cfg_path = (
+        Path(config).expanduser()
+        if config is not None
+        else _DEFAULT_CONFIG.expanduser()
+    )
 
     if not cfg_path.exists():
         typer.secho(
@@ -134,26 +161,49 @@ def add(
         )
         raise typer.Exit(2) from None
 
-    # Interactive prompts for missing values
+    # ------------------------------------------------------------------
+    # D-09: when --name matches an existing mailbox, skip the Gmail block
+    # entirely and route to the Pennylane attach prompt.
+    # ------------------------------------------------------------------
+    if name is not None:
+        if not _NAME_RE.match(name):
+            typer.secho(
+                f"sparkcli: invalid name '{name}'. Must match ^[a-z0-9_-]+$ "
+                "(lowercase letters, digits, hyphens, underscores).",
+                fg=typer.colors.RED,
+                err=True,
+            )
+            raise typer.Exit(2) from None
+        if mailbox_exists(cfg_path, name):
+            typer.secho(
+                f"Mailbox {name!r} existe déjà — attachement Pennylane uniquement.",
+                fg=typer.colors.CYAN,
+            )
+            _run_pennylane_attach_prompt(cfg_path, name)
+            raise typer.Exit(0)
+
+    # ------------------------------------------------------------------
+    # Standard new-mailbox flow (Gmail + optional Pennylane prompt).
+    # ------------------------------------------------------------------
     # -- name
     if name is None:
         while True:
             name = typer.prompt("Mailbox name (lowercase, e.g. 'boite1')")
             if _NAME_RE.match(name):
+                # If the typed name matches an existing mailbox, route to attach mode.
+                if mailbox_exists(cfg_path, name):
+                    typer.secho(
+                        f"Mailbox {name!r} existe déjà — attachement Pennylane uniquement.",
+                        fg=typer.colors.CYAN,
+                    )
+                    _run_pennylane_attach_prompt(cfg_path, name)
+                    raise typer.Exit(0)
                 break
             typer.secho(
                 f"Invalid name '{name}'. Must match ^[a-z0-9_-]+$.",
                 fg=typer.colors.RED,
                 err=True,
             )
-    elif not _NAME_RE.match(name):
-        typer.secho(
-            f"sparkcli: invalid name '{name}'. Must match ^[a-z0-9_-]+$ "
-            "(lowercase letters, digits, hyphens, underscores).",
-            fg=typer.colors.RED,
-            err=True,
-        )
-        raise typer.Exit(2) from None
 
     # -- email
     if email is None:
@@ -162,7 +212,9 @@ def add(
     # -- password
     if password is None:
         while True:
-            raw_pw = typer.prompt("Gmail App Password (16 chars, spaces allowed)", hide_input=True)
+            raw_pw = typer.prompt(
+                "Gmail App Password (16 chars, spaces allowed)", hide_input=True
+            )
             stripped = raw_pw.replace(" ", "")
             if len(stripped) == 16:
                 password = raw_pw
@@ -222,7 +274,55 @@ def add(
         "Run `sparkcli doctor` to verify.",
         fg=typer.colors.GREEN,
     )
+
+    # D-08: optional Pennylane prompt after a successful Gmail add.
+    _run_pennylane_attach_prompt(cfg_path, name)
+
     raise typer.Exit(0)
+
+
+def _run_pennylane_attach_prompt(cfg_path: Path, name: str) -> None:
+    """Prompt to attach Pennylane to ``name``; on yes, call ``add_pennylane_to_mailbox``.
+
+    Decline = silent return (caller exits cleanly). On invalid source, raise
+    Typer.Exit(2) — the error message references only the source LITERAL,
+    NEVER the token value (T-05-02-04).
+    """
+    if not typer.confirm("Add Pennylane to this mailbox?", default=False):
+        typer.secho("Aucune modification Pennylane.", fg=typer.colors.YELLOW)
+        return
+    # D-08: opaque tokens — no length validation.
+    token = typer.prompt("Pennylane API token", hide_input=True)
+    source_input = typer.prompt("Token storage [env/keyring]", default="env")
+    source = source_input.strip().lower()
+    if source not in ("env", "keyring"):
+        # T-05-02-04 — error mentions source LITERAL only, NEVER the token.
+        typer.secho(
+            f"sparkcli: source Pennylane invalide: {source!r} "
+            "(attendu : 'env' ou 'keyring').",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(2) from None
+    try:
+        add_pennylane_to_mailbox(
+            cfg_path,
+            name=name,
+            token=token,
+            token_source=source,  # type: ignore[arg-type]
+        )
+    except ValueError as e:
+        # Defensive — _run_pennylane_attach_prompt is only called for known-good names,
+        # but a race could still trip this.
+        typer.secho(f"sparkcli: {e}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(2) from None
+    except RuntimeError as e:
+        typer.secho(f"sparkcli: {e}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(1) from None
+    typer.secho(
+        f"✓ Pennylane attaché à {name} (source : {source})",
+        fg=typer.colors.GREEN,
+    )
 
 
 def _load_settings_or_exit(config_path: Path | None = None):
@@ -305,9 +405,7 @@ def _pick_mailbox_interactive(mailboxes: list, allow_all: bool = True) -> str | 
     if allow_all:
         typer.echo(f"  a. ALL ({len(mailboxes)} mailboxes)")
     typer.echo("")
-    prompt_text = (
-        "Choix (numéro ou 'a' pour ALL)" if allow_all else "Choix (numéro)"
-    )
+    prompt_text = "Choix (numéro ou 'a' pour ALL)" if allow_all else "Choix (numéro)"
     default = "a" if allow_all else "1"
     while True:
         choice = typer.prompt(prompt_text, default=default).strip().lower()
@@ -364,9 +462,7 @@ def triage(
                     err=True,
                 )
                 raise typer.Exit(2)
-            chosen_name = _pick_mailbox_interactive(
-                settings.mailboxes, allow_all=False
-            )
+            chosen_name = _pick_mailbox_interactive(settings.mailboxes, allow_all=False)
 
     target = next((mb for mb in settings.mailboxes if mb.name == chosen_name), None)
     if target is None:
@@ -425,9 +521,7 @@ def grab(
                     err=True,
                 )
                 raise typer.Exit(2)
-            chosen_name = _pick_mailbox_interactive(
-                settings.mailboxes, allow_all=False
-            )
+            chosen_name = _pick_mailbox_interactive(settings.mailboxes, allow_all=False)
 
     target = next((mb for mb in settings.mailboxes if mb.name == chosen_name), None)
     if target is None:
@@ -553,7 +647,9 @@ def run(
     except LLMBackendError as e:
         # Pre-flight failure (Ollama down, model missing, Claude key invalid).
         # Success Criterion #5: clear error, exit before IMAP work (run_pipeline guarantees this).
-        typer.secho(f"sparkcli: LLM pre-flight failed: {e}", fg=typer.colors.RED, err=True)
+        typer.secho(
+            f"sparkcli: LLM pre-flight failed: {e}", fg=typer.colors.RED, err=True
+        )
         if isinstance(e, OllamaUnavailableError) and "ollama serve" not in str(e):
             typer.secho(
                 "sparkcli: hint: start Ollama with 'ollama serve'",

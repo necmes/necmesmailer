@@ -6,6 +6,7 @@ No shell=True anywhere: subprocess calls use list argv only.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import tomllib
@@ -33,7 +34,8 @@ _STARTER_CONFIG: dict = {
     "mailboxes": [],
     "llm": {
         "backend": "ollama",
-        "ollama_text_model": "qwen2.5:7b","ollama_vision_model": "qwen2.5vl:7b",
+        "ollama_text_model": "qwen2.5:7b",
+        "ollama_vision_model": "qwen2.5vl:7b",
         "ollama_host": "http://localhost:11434",
         "claude_model": "claude-haiku-4-5",
     },
@@ -84,7 +86,8 @@ def init_config(config_path: Path, *, force: bool = False) -> Path:
         "mailboxes": [],
         "llm": {
             "backend": "ollama",
-            "ollama_text_model": "qwen2.5:7b","ollama_vision_model": "qwen2.5vl:7b",
+            "ollama_text_model": "qwen2.5:7b",
+            "ollama_vision_model": "qwen2.5vl:7b",
             "ollama_host": "http://localhost:11434",
             "claude_model": "claude-haiku-4-5",
         },
@@ -136,36 +139,60 @@ def _validate_password(password: str) -> str:
     return stripped
 
 
-def _store_keyring(name: str, email: str, password: str) -> None:
-    """Store password in macOS Keychain via `security add-generic-password`.
+def _store_keyring(service: str, account: str, secret: str) -> None:
+    """Store ``secret`` in macOS Keychain via ``security add-generic-password``.
 
-    Uses list argv — no shell=True.
+    Generic helper — both app-password and Pennylane-token call sites use it.
+    Uses list argv (T-04-02-02 — no ``shell=True``).
+
+    Args:
+        service: Keychain service id (the ``-s`` flag value). Examples:
+            ``"sparkcli-boite1"`` (app-password legacy) /
+            ``"sparkcli"`` (Pennylane token; account encodes mailbox).
+        account: Keychain account id (the ``-a`` flag value). Examples:
+            email address (app-password) / ``"pennylane:<mailbox>:api-token"``.
+        secret: Secret value to store.
+
+    The ``-U`` flag upserts so re-runs replace prior values atomically.
     """
     cmd = [
         "security",
         "add-generic-password",
-        "-s", f"sparkcli-{name}",
-        "-a", email,
-        "-w", password,
+        "-s",
+        service,
+        "-a",
+        account,
+        "-w",
+        secret,
         "-U",
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
     if proc.returncode != 0:
+        # NEVER include `secret` in the error message — T-05-02-04 / T-03-01-03
         raise RuntimeError(
             f"Keychain error (exit {proc.returncode}): {proc.stderr.strip()}"
         )
 
 
-def _store_env(config_path: Path, name: str, password: str) -> None:
-    """Append env var to config_path.parent/.env and chmod 600."""
+def _store_env(config_path: Path, var_name: str, secret: str) -> None:
+    """Append ``var_name=secret`` to ``<config_dir>/.env`` and chmod 0o600.
+
+    Generic helper — both app-password (``SPARKCLI_<NAME>_APP_PASSWORD``) and
+    Pennylane-token (``SPARKCLI_<NAME>_PENNYLANE_TOKEN``) call sites use it.
+
+    Args:
+        config_path: Path to ``config.toml`` (used to derive the .env directory).
+        var_name: Environment variable name (e.g. ``"SPARKCLI_BOITE1_PENNYLANE_TOKEN"``).
+        secret: Value to assign (raw string — caller is responsible for stripping
+            whitespace if the source format allows it).
+    """
     env_file = config_path.expanduser().parent / ".env"
     env_file.parent.mkdir(parents=True, exist_ok=True)
-    var_name = f"SPARKCLI_{name.upper()}_APP_PASSWORD"
-    line = f"{var_name}={password}\n"
+    line = f"{var_name}={secret}\n"
     # Append (create if missing)
     with env_file.open("a", encoding="utf-8") as f:
         f.write(line)
-    # chmod 600 (owner read/write only)
+    # chmod 600 (owner read/write only) — re-applied after every append.
     env_file.chmod(0o600)
 
 
@@ -234,15 +261,14 @@ def add_mailbox(
     raw = _read_toml_raw(resolved)
     existing_names = [mb.get("name") for mb in raw.get("mailboxes", [])]
     if name in existing_names:
-        raise ValueError(
-            f"Mailbox '{name}' already exists. Use a different name."
-        )
+        raise ValueError(f"Mailbox '{name}' already exists. Use a different name.")
 
-    # Store secret
+    # Store secret. App-password keyring service is namespaced per-mailbox
+    # (legacy: ``sparkcli-<name>``); the env-var name is upper-cased.
     if password_source == "keyring":
-        _store_keyring(name, email, clean_password)
+        _store_keyring(f"sparkcli-{name}", email, clean_password)
     else:  # env
-        _store_env(resolved, name, clean_password)
+        _store_env(resolved, f"SPARKCLI_{name.upper()}_APP_PASSWORD", clean_password)
 
     # Build mailbox dict
     archive_folder = (
@@ -269,3 +295,78 @@ def add_mailbox(
     write_himalaya_config(settings)
 
     return len(settings.mailboxes)
+
+
+# ---------------------------------------------------------------------------
+# Phase 5 / Plan 05-02 — Pennylane attach helpers (D-08, D-09, D-10)
+# ---------------------------------------------------------------------------
+
+
+def mailbox_exists(config_path: Path, name: str) -> bool:
+    """Return True iff ``name`` matches a ``[[mailboxes]]`` block in config.toml."""
+    resolved = config_path.expanduser()
+    if not resolved.exists():
+        return False
+    raw = _read_toml_raw(resolved)
+    existing_names = [mb.get("name") for mb in raw.get("mailboxes", [])]
+    return name in existing_names
+
+
+def add_pennylane_to_mailbox(
+    config_path: Path,
+    *,
+    name: str,
+    token: str,
+    token_source: Literal["keyring", "env"],
+) -> None:
+    """Attach a Pennylane API token to an existing mailbox (D-09 / CFG-06).
+
+    The token itself is NEVER persisted to TOML — only the
+    ``pennylane_token_source`` literal. Token storage backends per D-10:
+
+      env:     ``SPARKCLI_<NAME_UPPER>_PENNYLANE_TOKEN`` in ``<dir>/.env``
+      keyring: service=``sparkcli``, account=``pennylane:<name>:api-token``
+
+    The TOML rewrite uses ``tomllib.loads`` + ``tomli_w.dumps`` + atomic
+    ``os.replace`` (T-05-02-05). Header comments are lost — acceptable per
+    PATTERNS.md ``setup.py`` / D-09. Sibling ``[[mailboxes]]`` entries are
+    preserved byte-for-byte modulo TOML formatting.
+
+    Raises:
+        FileNotFoundError: config_path does not exist.
+        ValueError: name fails regex validation OR mailbox does not exist.
+        RuntimeError: keychain storage failed.
+    """
+    resolved = config_path.expanduser()
+    if not resolved.exists():
+        raise FileNotFoundError(
+            f"No config found at {resolved}. Run `sparkcli init` first."
+        )
+    # T-05-02-05 — validate-then-side-effect ordering.
+    _validate_name(name)
+
+    raw = _read_toml_raw(resolved)
+    mailboxes = raw.get("mailboxes", [])
+    target_idx = next(
+        (i for i, mb in enumerate(mailboxes) if mb.get("name") == name),
+        None,
+    )
+    if target_idx is None:
+        raise ValueError(f"Mailbox {name!r} does not exist; cannot attach Pennylane.")
+
+    # Store the token FIRST so a TOML rewrite failure doesn't leave a dangling
+    # `pennylane_token_source` pointing at a missing secret.
+    if token_source == "keyring":
+        _store_keyring("sparkcli", f"pennylane:{name}:api-token", token)
+    else:  # env
+        _store_env(resolved, f"SPARKCLI_{name.upper()}_PENNYLANE_TOKEN", token)
+
+    # Mutate the target mailbox dict, then re-serialize the whole document.
+    mailboxes[target_idx]["pennylane_token_source"] = token_source
+    raw["mailboxes"] = mailboxes
+    new_toml = tomli_w.dumps(raw)
+
+    # Atomic write — tmp file in same directory + os.replace (T-05-02-05).
+    tmp_path = resolved.with_suffix(resolved.suffix + ".tmp")
+    tmp_path.write_text(new_toml, encoding="utf-8")
+    os.replace(tmp_path, resolved)
