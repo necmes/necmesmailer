@@ -12,7 +12,7 @@ venv/
 dist/
 build/
 
-# sparkcli secrets and local state
+# necmesmailer secrets and local state
 .env
 *.db
 himalaya.toml
@@ -20,3 +20,9 @@ himalaya.toml
 # GSD planning (per config.json commit_docs=false)
 .planning/
 .coverage
+
+# Ruflo / Claude Code local runtime (per-machine)
+.claude/
+.claude-flow/
+.swarm/
+.mcp.json
