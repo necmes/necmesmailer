@@ -3,7 +3,7 @@
 > Manual triage TUI for Gmail invoices via Himalaya CLI, with optional Pennylane push.
 
 [![Python](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
-[![License](https://img.shields.io/badge/license-TBD-lightgrey.svg)](#license)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Tests](https://img.shields.io/badge/tests-pending%20CI-yellow.svg)](#development)
 [![Coverage](https://img.shields.io/badge/coverage-%E2%89%A580%25-brightgreen.svg)](#development)
 
@@ -285,9 +285,7 @@ uv run ruff format src tests
 
 ## License
 
-No license file is currently committed. Until one is added, all rights are
-reserved by default. Pick a license (MIT, Apache-2.0 or similar) before
-publishing publicly.
+[MIT](LICENSE). Copyright (c) 2026 Necmes.
 
 ---
 
