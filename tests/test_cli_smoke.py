@@ -1,8 +1,8 @@
 """Smoke tests for the necmesmailer Typer skeleton — proves --help / --version / doctor / init-himalaya exit codes.
 
-Tests for the old `run` (LLM auto pipeline) command were removed when that command
-was deleted in favor of the interactive TUI flow (renamed from `triage` to `run`).
-The TUI's behavior is covered by tests/test_triage.py.
+Tests for the old auto-classification `run` command were removed when that
+command was deleted in favor of the interactive TUI flow (renamed from
+`triage` to `run`). The TUI's behavior is covered by tests/test_triage.py.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ def test_version_flag_prints_version_and_exits_zero() -> None:
 
 def test_run_help_lists_mailbox_option() -> None:
     """`run` (interactive TUI) help mentions --mailbox / --config but NOT --dryrun
-    (the old LLM-pipeline `run` had --dryrun; the TUI run does not)."""
+    (the TUI run has no dry-run mode)."""
     result = runner.invoke(app, ["run", "--help"])
     assert result.exit_code == 0, result.output
     assert "--mailbox" in result.stdout
@@ -75,10 +75,6 @@ def _all_pass(settings):
             detail="himalaya.toml valid (2 account(s))",
         ),
         DoctorCheck(
-            name="Ollama running", status="pass", detail="http://localhost:11434"
-        ),
-        DoctorCheck(name="Ollama model", status="pass", detail="qwen2.5vl:7b pulled"),
-        DoctorCheck(
             name="IMAP boite1", status="pass", detail="imap.gmail.com:993 TLS OK"
         ),
         DoctorCheck(
@@ -89,11 +85,11 @@ def _all_pass(settings):
 
 def _one_fail(settings):
     cs = _all_pass(settings)
-    cs[3] = DoctorCheck(
-        name="Ollama model",
+    cs[0] = DoctorCheck(
+        name="Himalaya binary",
         status="fail",
-        detail="not pulled",
-        hint="ollama pull qwen2.5vl:7b",
+        detail="not found on PATH",
+        hint="install: brew install himalaya",
     )
     return cs
 
@@ -128,7 +124,7 @@ def test_doctor_exits_two_on_missing_config_file():
 
 def test_doctor_exits_two_on_invalid_config(tmp_path):
     bad = tmp_path / "bad.toml"
-    bad.write_text('[llm]\nbackend = "openai"\n')  # invalid backend + missing mailboxes
+    bad.write_text('[unknown_section]\nfoo = "bar"\n')  # missing required mailboxes + extra=forbid
     result = runner.invoke(app, ["doctor", "--config", str(bad)])
     assert result.exit_code == 2, result.output
     combined = (result.stdout or "") + (result.stderr or "")

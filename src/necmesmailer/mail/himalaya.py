@@ -11,7 +11,7 @@ from typing import Any
 
 from dateutil.parser import parse as parse_date
 
-from necmesmailer.config import MailboxConfig, SparkCliSettings
+from necmesmailer.config import MailboxConfig, NecmesmailerSettings
 from necmesmailer.mail.adapter import MailAdapter, MailAdapterError
 from necmesmailer.mail.types import EmailEnvelope
 
@@ -30,7 +30,7 @@ class HimalayaAdapter(MailAdapter):
     non-zero returncode -> MailAdapterError carrying stderr.
     """
 
-    def __init__(self, settings: SparkCliSettings) -> None:
+    def __init__(self, settings: NecmesmailerSettings) -> None:
         self._settings = settings
         self._cfg_path = str(settings.himalaya_config_path)
 

@@ -19,7 +19,7 @@ from necmesmailer.config import (
     MailboxConfig,
     OutputConfig,
     PennylaneConfig,
-    SparkCliSettings,
+    NecmesmailerSettings,
     TriageConfig,
 )
 from necmesmailer.mail import MailAdapterError
@@ -49,14 +49,14 @@ def _env(
     )
 
 
-def _settings(tmp_path: Path, *, pennylane: bool = False) -> tuple[SparkCliSettings, MailboxConfig]:
+def _settings(tmp_path: Path, *, pennylane: bool = False) -> tuple[NecmesmailerSettings, MailboxConfig]:
     mailbox = MailboxConfig(
         name="boite1",
         email="alice@gmail.com",
         password_source="env",
         pennylane_token_source="env" if pennylane else None,
     )
-    settings = SparkCliSettings(
+    settings = NecmesmailerSettings(
         mailboxes=[mailbox],
         pennylane=PennylaneConfig(bulk_push_workers=2),
         output=OutputConfig(root=tmp_path / "downloads"),

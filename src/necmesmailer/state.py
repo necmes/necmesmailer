@@ -1,12 +1,14 @@
 """necmesmailer SQLite state DB bootstrap — processed_emails table + indexes.
 
-Only the helpers used by the current code paths (TUI `run` + Pennylane sink + idempotence)
-are kept here. The Phase 4 LLM-pipeline helpers (`mark_classified`, `mark_unanalyzable`,
-`mark_filed`, `mark_archived`, `mark_rejected`, `mark_archive_pending`, `mark_error`,
-`list_archive_pending`, `ArchivePendingRow`) and their corresponding `StatusLiteral` values
-were removed when the old `necmesmailer run` pipeline was deleted. The schema and its
-idempotent ALTER TABLE migrations remain intact so pre-existing DBs from before the purge
-still load without errors — the orphaned columns sit unused but cause no harm.
+Only the helpers used by the current code paths (TUI `run` + Pennylane sink +
+idempotence) are kept here. Earlier auto-classification helpers
+(``mark_classified``, ``mark_unanalyzable``, ``mark_filed``, ``mark_archived``,
+``mark_rejected``, ``mark_archive_pending``, ``mark_error``,
+``list_archive_pending``, ``ArchivePendingRow``) and their corresponding
+``StatusLiteral`` values were removed when the auto-classification pipeline was
+deleted. The schema and its idempotent ALTER TABLE migrations remain intact so
+pre-existing DBs from before the purge still load without errors — the
+orphaned columns sit unused but cause no harm.
 """
 
 from __future__ import annotations
@@ -180,8 +182,6 @@ def mark_downloaded(
     """Insert (or replace) a row marking the email as downloaded.
 
     INSERT OR REPLACE makes the operation idempotent on reruns.
-    Phase 3 will update the same row with invoice_date / company / file_path
-    after LLM classification and user validation.
     """
     now = datetime.now(tz=timezone.utc).isoformat()
     with get_connection(db_path) as conn:

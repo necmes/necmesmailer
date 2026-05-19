@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 import keyring
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -43,19 +43,6 @@ class MailboxConfig(BaseModel):
     pennylane_token_source: Literal["env", "keyring"] | None = None
 
 
-class LLMConfig(BaseModel):
-    """LLM backend configuration."""
-
-    backend: Literal["ollama", "claude"] = "ollama"
-    # Vision model — used when PDF has no text layer (image-only / scanned).
-    ollama_vision_model: str = "qwen2.5vl:7b"
-    # Text model — used when PDF has a text layer (fast path, no image rendering).
-    ollama_text_model: str = "qwen2.5:7b"
-    ollama_host: str = "http://localhost:11434"
-    claude_model: str = "claude-haiku-4-5"
-    claude_api_key: SecretStr | None = None  # populated from env ANTHROPIC_API_KEY
-
-
 class PennylaneConfig(BaseModel):
     """Pennylane API client configuration (CFG-07).
 
@@ -69,9 +56,9 @@ class PennylaneConfig(BaseModel):
     # (Wave-0 spike confirmed `ratelimit-limit: 25` on every response).
     bulk_push_workers: int = 4
     # Phase 5 / Plan 05-02 default: invoice `deadline` is computed as
-    # `metadata.invoice_date + default_payment_terms_days` since sparkCli's
-    # LLM does not currently extract payment terms. Matches the French B2B
-    # Net30 convention. SPIKE-PAYLOAD-NOTES.md "Decision for Plan 05-02".
+    # `metadata.invoice_date + default_payment_terms_days` since necmesmailer
+    # does not extract payment terms via classification. Matches the French
+    # B2B Net30 convention. SPIKE-PAYLOAD-NOTES.md "Decision for Plan 05-02".
     default_payment_terms_days: int = 30
 
 
@@ -94,11 +81,10 @@ class TriageConfig(BaseModel):
     viewport_rows: int = 20
 
 
-class SparkCliSettings(BaseSettings):
+class NecmesmailerSettings(BaseSettings):
     """Top-level necmesmailer settings loaded from TOML + env vars."""
 
     mailboxes: list[MailboxConfig]  # REQUIRED — no default
-    llm: LLMConfig = LLMConfig()
     pennylane: PennylaneConfig = PennylaneConfig()
     output: OutputConfig = OutputConfig()
     triage: TriageConfig = TriageConfig()
@@ -133,7 +119,7 @@ class SparkCliSettings(BaseSettings):
         return (init_settings, env_settings, dotenv_settings)
 
 
-def load_settings(config_path: Path | None = None) -> SparkCliSettings:
+def load_settings(config_path: Path | None = None) -> NecmesmailerSettings:
     """Load from config.toml (path resolved per priority) + env vars.
 
     Path resolution order:
@@ -160,7 +146,7 @@ def load_settings(config_path: Path | None = None) -> SparkCliSettings:
 
     try:
         # Build a dynamic subclass that injects the correct toml_file path
-        class _DynamicSettings(SparkCliSettings):
+        class _DynamicSettings(NecmesmailerSettings):
             @classmethod
             def settings_customise_sources(
                 cls,

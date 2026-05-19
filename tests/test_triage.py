@@ -26,7 +26,7 @@ from necmesmailer.config import (
     MailboxConfig,
     OutputConfig,
     PennylaneConfig,
-    SparkCliSettings,
+    NecmesmailerSettings,
     TriageConfig,
 )
 from necmesmailer.mail.types import EmailEnvelope
@@ -82,15 +82,15 @@ def _settings_with_mailbox(
     *,
     pennylane: bool = True,
     bulk_push_workers: int = 4,
-) -> tuple[SparkCliSettings, MailboxConfig]:
-    """Build a SparkCliSettings + MailboxConfig fixture."""
+) -> tuple[NecmesmailerSettings, MailboxConfig]:
+    """Build a NecmesmailerSettings + MailboxConfig fixture."""
     mailbox = MailboxConfig(
         name="boite1",
         email="alice@gmail.com",
         password_source="env",
         pennylane_token_source="env" if pennylane else None,
     )
-    settings = SparkCliSettings(
+    settings = NecmesmailerSettings(
         mailboxes=[mailbox],
         pennylane=PennylaneConfig(bulk_push_workers=bulk_push_workers),
         output=OutputConfig(root=tmp_path / "downloads"),
@@ -831,10 +831,8 @@ def _seed_classified_row(
 ) -> None:
     """Seed a state.db row that `mark_pushed_pennylane` can later UPDATE.
 
-    Originally used `mark_classified` to seed an LLM-classified row; that helper
-    was removed when the LLM auto pipeline was purged. `mark_downloaded` is
-    equivalent at the row-shape level for Pennylane push purposes — the Phase 5
-    helpers only need a row to UPDATE, not its classification fields.
+    `mark_downloaded` is the bare-minimum row writer in the current state layer —
+    the Phase 5 Pennylane helpers only need a row to UPDATE, not any extra fields.
     """
     from necmesmailer.state import init_db, mark_downloaded
 

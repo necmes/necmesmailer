@@ -889,7 +889,7 @@ class TestBuildImportPayload:
             )
         finally:
             adapter.close()
-        # LLM doesn't extract amounts yet → defaults of 0
+        # necmesmailer does not extract amounts → defaults of 0
         assert payload["currency_amount_before_tax"] in ("0.00", 0, 0.0)
         assert payload["currency_amount"] in ("0.00", 0, 0.0)
         assert payload["currency_tax"] in ("0.00", 0, 0.0)

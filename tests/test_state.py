@@ -186,8 +186,9 @@ def test_mark_downloaded_persists_mailbox_name(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Phase 3 + Phase 4 helpers and their tests were removed when the LLM auto pipeline
-# was deleted. See state.py header for rationale.
+# Earlier classification/triage helpers (mark_classified, mark_unanalyzable, etc.)
+# were removed when the auto-classification pipeline was deleted. The remaining
+# Phase 5 push helpers are tested below. See state.py header for context.
 # ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------

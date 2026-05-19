@@ -41,13 +41,6 @@ def _make_empty_mailboxes_config(tmp_path: Path) -> Path:
     cfg.write_text(
         "mailboxes = []\n"
         "\n"
-        "[llm]\n"
-        'backend = "ollama"\n'
-        'ollama_text_model = "qwen2.5:7b"\n'
-        'ollama_vision_model = "qwen2.5vl:7b"\n'
-        'ollama_host = "http://localhost:11434"\n'
-        'claude_model = "claude-haiku-4-5"\n'
-        "\n"
         "[output]\n"
         'root = "~/Downloads"\n'
         'subdir_template = "{mailbox_name}/{year}"\n'
@@ -71,13 +64,6 @@ def _make_config_with_mailbox(tmp_path: Path, name: str = "boite1") -> Path:
         'imap_host = "imap.gmail.com"\n'
         "imap_port = 993\n"
         'gmail_archive_folder = "[Gmail]/All Mail"\n'
-        "\n"
-        "[llm]\n"
-        'backend = "ollama"\n'
-        'ollama_text_model = "qwen2.5:7b"\n'
-        'ollama_vision_model = "qwen2.5vl:7b"\n'
-        'ollama_host = "http://localhost:11434"\n'
-        'claude_model = "claude-haiku-4-5"\n'
         "\n"
         "[output]\n"
         'root = "~/Downloads"\n'
@@ -110,13 +96,6 @@ def _make_config_with_two_mailboxes(tmp_path: Path) -> Path:
         'imap_host = "imap.gmail.com"\n'
         "imap_port = 993\n"
         'gmail_archive_folder = "[Gmail]/All Mail"\n'
-        "\n"
-        "[llm]\n"
-        'backend = "ollama"\n'
-        'ollama_text_model = "qwen2.5:7b"\n'
-        'ollama_vision_model = "qwen2.5vl:7b"\n'
-        'ollama_host = "http://localhost:11434"\n'
-        'claude_model = "claude-haiku-4-5"\n'
         "\n"
         "[output]\n"
         'root = "~/Downloads"\n'

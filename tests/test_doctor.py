@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import subprocess
-import urllib.error
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -14,8 +13,6 @@ from necmesmailer.doctor import (
     check_himalaya_config,
     check_himalaya_version,
     check_imap_tls,
-    check_ollama_model,
-    check_ollama_running,
     render_report,
     run_all_checks,
 )
@@ -82,65 +79,6 @@ def test_check_himalaya_config_pass_when_account_list_returns_zero(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# check_ollama_running
-# ---------------------------------------------------------------------------
-
-
-def _make_urlopen_mock(body: bytes):
-    """Return a context-manager mock for urllib.request.urlopen."""
-    response = MagicMock()
-    response.read.return_value = body
-    cm = MagicMock()
-    cm.__enter__.return_value = response
-    cm.__exit__.return_value = False
-    return cm
-
-
-def test_check_ollama_running_pass():
-    body = b'{"models":[{"name":"qwen2.5vl:7b"}]}'
-    with patch("urllib.request.urlopen", return_value=_make_urlopen_mock(body)):
-        check, payload = check_ollama_running("http://localhost:11434")
-    assert check.status == "pass"
-    assert payload is not None
-    assert len(payload["models"]) == 1
-
-
-def test_check_ollama_running_fail_on_urlerror():
-    with patch(
-        "urllib.request.urlopen",
-        side_effect=urllib.error.URLError("connection refused"),
-    ):
-        check, payload = check_ollama_running("http://localhost:11434")
-    assert check.status == "fail"
-    assert payload is None
-    assert check.hint is not None
-    assert "ollama serve" in check.hint
-
-
-# ---------------------------------------------------------------------------
-# check_ollama_model
-# ---------------------------------------------------------------------------
-
-
-def test_check_ollama_model_pass_substring():
-    payload = {"models": [{"name": "qwen2.5vl:7b"}]}
-    result = check_ollama_model(payload, "qwen2.5vl:7b")
-    assert result.status == "pass"
-
-
-def test_check_ollama_model_pass_substring_with_latest_tag():
-    # Pitfall 4: substring match must succeed when user pulled without explicit tag
-    payload = {"models": [{"name": "qwen2.5vl:latest"}]}
-    result = check_ollama_model(payload, "qwen2.5vl")
-    assert result.status == "pass"
-
-
-def test_check_ollama_model_skip_when_payload_none():
-    result = check_ollama_model(None, "qwen2.5vl:7b")
-    assert result.status == "skip"
-
-
-# ---------------------------------------------------------------------------
 # check_imap_tls
 # ---------------------------------------------------------------------------
 
@@ -186,14 +124,11 @@ def test_check_imap_tls_fail_on_oserror():
 
 def test_run_all_checks_returns_one_imap_per_mailbox():
     settings = load_settings(FIXTURE)
-    # The fixture has 2 mailboxes → expect himalaya + himalaya_config + ollama_running +
-    # 2×ollama_model (text+vision) + 2×imap = 7 checks total
+    # The fixture has 2 mailboxes → expect himalaya + himalaya_config +
+    # 2×imap = 4 checks total (no Pennylane configured on the fixture mailboxes).
     mock_checks = [
         DoctorCheck(name="Himalaya binary", status="pass", detail="version 1.2.0"),
         DoctorCheck(name="Himalaya config", status="skip", detail="not found"),
-        DoctorCheck(name="Ollama running", status="fail", detail="unreachable"),
-        DoctorCheck(name="Ollama model", status="skip", detail="text"),
-        DoctorCheck(name="Ollama model", status="skip", detail="vision"),
         DoctorCheck(name="IMAP boite1", status="pass", detail="TLS OK"),
         DoctorCheck(name="IMAP boite2", status="pass", detail="TLS OK"),
     ]
@@ -208,21 +143,13 @@ def test_run_all_checks_returns_one_imap_per_mailbox():
             return_value=mock_checks[1],
         ),
         patch(
-            "necmesmailer.doctor.check_ollama_running",
-            return_value=(mock_checks[2], None),
-        ),
-        patch(
-            "necmesmailer.doctor.check_ollama_model",
-            side_effect=[mock_checks[3], mock_checks[4]],
-        ),
-        patch(
             "necmesmailer.doctor.check_imap_tls",
-            side_effect=[mock_checks[5], mock_checks[6]],
+            side_effect=[mock_checks[2], mock_checks[3]],
         ),
     ):
         results = run_all_checks(settings)
 
-    assert len(results) == 7
+    assert len(results) == 4
     imap_checks = [r for r in results if "IMAP" in r.name]
     assert len(imap_checks) == 2
 
@@ -379,12 +306,12 @@ def test_run_all_checks_includes_pennylane_for_configured_mailboxes(
         MailboxConfig,
         OutputConfig,
         PennylaneConfig,
-        SparkCliSettings,
+        NecmesmailerSettings,
     )
     from necmesmailer.doctor import run_all_checks
 
     monkeypatch.setenv("NECMESMAILER_BOITE2_PENNYLANE_TOKEN", "tk-valid")
-    settings = SparkCliSettings(
+    settings = NecmesmailerSettings(
         mailboxes=[
             MailboxConfig(
                 name="boite1",
@@ -405,9 +332,6 @@ def test_run_all_checks_includes_pennylane_for_configured_mailboxes(
     other = [
         DoctorCheck(name="Himalaya binary", status="pass", detail="v"),
         DoctorCheck(name="Himalaya config", status="skip", detail=""),
-        DoctorCheck(name="Ollama running", status="fail", detail=""),
-        DoctorCheck(name="Ollama model", status="skip", detail="text"),
-        DoctorCheck(name="Ollama model", status="skip", detail="vision"),
         DoctorCheck(name="IMAP boite1", status="pass", detail="ok"),
         DoctorCheck(name="IMAP boite2", status="pass", detail="ok"),
     ]
@@ -415,14 +339,9 @@ def test_run_all_checks_includes_pennylane_for_configured_mailboxes(
     with (
         patch("necmesmailer.doctor.check_himalaya_version", return_value=other[0]),
         patch("necmesmailer.doctor.check_himalaya_config", return_value=other[1]),
-        patch("necmesmailer.doctor.check_ollama_running", return_value=(other[2], None)),
-        patch(
-            "necmesmailer.doctor.check_ollama_model",
-            side_effect=[other[3], other[4]],
-        ),
         patch(
             "necmesmailer.doctor.check_imap_tls",
-            side_effect=[other[5], other[6]],
+            side_effect=[other[2], other[3]],
         ),
         patch("necmesmailer.doctor.check_pennylane", return_value=pennylane_check),
     ):
@@ -440,11 +359,11 @@ def test_run_all_checks_no_pennylane_section_when_no_mailbox_configured(
         MailboxConfig,
         OutputConfig,
         PennylaneConfig,
-        SparkCliSettings,
+        NecmesmailerSettings,
     )
     from necmesmailer.doctor import run_all_checks
 
-    settings = SparkCliSettings(
+    settings = NecmesmailerSettings(
         mailboxes=[
             MailboxConfig(
                 name="b1",
@@ -465,23 +384,15 @@ def test_run_all_checks_no_pennylane_section_when_no_mailbox_configured(
     other = [
         DoctorCheck(name="Himalaya binary", status="pass", detail="v"),
         DoctorCheck(name="Himalaya config", status="skip", detail=""),
-        DoctorCheck(name="Ollama running", status="fail", detail=""),
-        DoctorCheck(name="Ollama model", status="skip", detail="t"),
-        DoctorCheck(name="Ollama model", status="skip", detail="v"),
         DoctorCheck(name="IMAP b1", status="pass", detail="ok"),
         DoctorCheck(name="IMAP b2", status="pass", detail="ok"),
     ]
     with (
         patch("necmesmailer.doctor.check_himalaya_version", return_value=other[0]),
         patch("necmesmailer.doctor.check_himalaya_config", return_value=other[1]),
-        patch("necmesmailer.doctor.check_ollama_running", return_value=(other[2], None)),
-        patch(
-            "necmesmailer.doctor.check_ollama_model",
-            side_effect=[other[3], other[4]],
-        ),
         patch(
             "necmesmailer.doctor.check_imap_tls",
-            side_effect=[other[5], other[6]],
+            side_effect=[other[2], other[3]],
         ),
     ):
         results = run_all_checks(settings)

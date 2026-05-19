@@ -5,8 +5,8 @@ message. Error text references only the mailbox name (public) and the
 token-source LITERAL ('env' / 'keyring'), never the token value.
 
 Secret resolution lives in this module (the boundary), NOT inside
-:class:`PennylaneSinkAdapter.__init__` — mirrors ``llm/factory.py`` line 41
-where ``claude_api_key.get_secret_value()`` is unwrapped at the factory.
+:class:`PennylaneSinkAdapter.__init__` — the factory is the single place where
+``keyring`` / env-var lookups happen for sink credentials.
 """
 
 from __future__ import annotations

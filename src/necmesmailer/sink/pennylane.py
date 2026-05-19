@@ -11,8 +11,8 @@ Phase 5 / Wave-0 spike (``SPIKE-PAYLOAD-NOTES.md``) empirically confirmed that
 ``POST /supplier_invoices/import`` REQUIRES the heavy 7-field payload
 (``supplier_id``, ``date``, ``deadline``, ``currency_amount_before_tax``,
 ``currency_amount``, ``currency_tax``, ``invoice_lines``). There is no minimal
-escape hatch. Since sparkCli's LLM does not currently extract ``supplier_id``
-or amounts, this adapter:
+escape hatch. Since necmesmailer does not extract ``supplier_id`` or amounts via
+classification, this adapter:
   - resolves ``supplier_id`` via ``GET /suppliers?name=<urlencoded>`` (first match);
   - defaults amounts to ``0.00`` and ``invoice_lines`` to ``[]`` — Pennylane's
     OCR will fill these post-import (the invoice lands as a "draft" in the
@@ -171,7 +171,7 @@ class PennylaneSinkAdapter(InvoiceSinkAdapter):
             pdf_path: Path to the rendered PDF on disk (must exist).
             message_id: Email message id — passed through for caller's state-db
                 round-trip; not sent to Pennylane.
-            company_name: LLM-extracted company name (used to resolve supplier_id).
+            company_name: Company name (used to resolve supplier_id).
             invoice_date: ISO date string (YYYY-MM-DD) used as the invoice ``date``
                 + base for ``deadline`` computation. If ``None``, defaults to today.
 
@@ -341,7 +341,7 @@ class PennylaneSinkAdapter(InvoiceSinkAdapter):
         Wave-0 spike empirically confirmed that minimal payloads
         (``{file_attachment_id}`` and ``{file_attachment_id, import_as_incomplete}``)
         return 400 ``NotExistRequiredKey``. The v2 supplier endpoint REQUIRES all
-        seven fields. sparkCli currently doesn't extract amounts via the LLM, so
+        seven fields. necmesmailer does not extract amounts via classification, so
         we default them to zero and Pennylane's OCR fills them post-import
         (the invoice lands as a draft in the user's workspace).
         """

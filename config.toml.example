@@ -1,10 +1,10 @@
-# config.toml.example — copy to ~/.config/sparkcli/config.toml and edit.
+# config.toml.example — copy to ~/.config/necmesmailer/config.toml and edit.
 # NEVER store App Passwords or API keys here. Use macOS Keychain (preferred) or .env.
 
 # ---- Mailboxes ----
 # One [[mailboxes]] block per Gmail account.
-# password_source = "keyring" → fetched via `keyring.get_password("sparkcli", "mailbox:<name>:app-password")`
-# password_source = "env"     → fetched from env var SPARKCLI_<NAME>_APP_PASSWORD (uppercased)
+# password_source = "keyring" → fetched via `keyring.get_password("necmesmailer", "mailbox:<name>:app-password")`
+# password_source = "env"     → fetched from env var NECMESMAILER_<NAME>_APP_PASSWORD (uppercased)
 
 [[mailboxes]]
 name = "boite1"
@@ -26,20 +26,11 @@ imap_port = 993
 # Archive folder: "[Gmail]/Tous les messages" for French Gmail accounts.
 gmail_archive_folder = "[Gmail]/All Mail"
 
-# ---- LLM backend ----
-[llm]
-backend = "ollama"                       # "ollama" or "claude"
-ollama_text_model = "qwen2.5:7b"          # text-layer PDFs (fast, ~3-5s/PDF)
-ollama_vision_model = "qwen2.5vl:7b"      # image-only / scanned PDFs (~20-30s/PDF)
-ollama_host = "http://localhost:11434"
-claude_model = "claude-haiku-4-5"
-# claude_api_key is read from env ANTHROPIC_API_KEY, never put it here.
-
 # ---- Output layout ----
 [output]
 root = "~/Downloads"
 subdir_template = "{mailbox_name}/{year}"
 
 # ---- Paths ----
-state_db_path = "~/.sparkcli/state.db"
-himalaya_config_path = "~/.config/sparkcli/himalaya.toml"
+state_db_path = "~/.necmesmailer/state.db"
+himalaya_config_path = "~/.config/necmesmailer/himalaya.toml"

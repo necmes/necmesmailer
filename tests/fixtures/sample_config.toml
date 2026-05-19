@@ -14,13 +14,6 @@ password_source = "env"
 imap_host = "imap.gmail.com"
 imap_port = 993
 
-[llm]
-backend = "ollama"
-ollama_text_model = "qwen2.5:7b"
-ollama_vision_model = "qwen2.5vl:7b"
-ollama_host = "http://localhost:11434"
-claude_model = "claude-haiku-4-5"
-
 [output]
 root = "~/Downloads"
 subdir_template = "{mailbox_name}/{year}"

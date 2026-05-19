@@ -26,7 +26,7 @@ _DEFAULT_CONFIG = Path("~/.config/necmesmailer/config.toml")
 
 app = typer.Typer(
     name="necmesmailer",
-    help="Auto-classement factures email via Himalaya + LLM.",
+    help="Triage manuel des factures Gmail via Himalaya, avec push Pennylane optionnel.",
     pretty_exceptions_enable=False,
     no_args_is_help=False,
 )
@@ -355,7 +355,7 @@ def doctor(
         ),
     ] = None,
 ) -> None:
-    """Verify prerequisites: Himalaya, Ollama, IMAP reachability for each configured mailbox."""
+    """Verify prerequisites: Himalaya install, IMAP reachability, optional Pennylane probe per mailbox."""
     settings = _load_settings_or_exit(config)
 
     # Bootstrap state DB (idempotent) — also surfaces write-permission errors early

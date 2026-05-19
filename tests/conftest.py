@@ -1,4 +1,4 @@
-"""Shared pytest fixtures for sparkCli test suite."""
+"""Shared pytest fixtures for necmesmailer test suite."""
 
 from __future__ import annotations
 

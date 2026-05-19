@@ -75,14 +75,14 @@ class SinkConflictError(InvoiceSinkError):
 
 
 class SinkSupplierNotFoundError(InvoiceSinkError):
-    """Pennylane GET /suppliers returned zero matches for the LLM-extracted company.
+    """Pennylane GET /suppliers returned zero matches for the company name.
 
     Phase 5 / Wave-0 spike finding (SPIKE-PAYLOAD-NOTES.md): the v2
     ``/supplier_invoices/import`` endpoint requires a server-side ``supplier_id``.
-    sparkCli's LLM does NOT extract this id — we look it up by company name via
-    ``GET /suppliers?name=<urlencoded>``. Zero matches → terminal user-facing error
-    (the supplier must be created manually in the Pennylane UI before re-pressing
-    ``p``). The TUI maps this to a French status-bar message:
+    necmesmailer does not extract this id via classification — we look it up by
+    company name via ``GET /suppliers?name=<urlencoded>``. Zero matches → terminal
+    user-facing error (the supplier must be created manually in the Pennylane UI
+    before re-pressing ``p``). The TUI maps this to a French status-bar message:
     ``"✗ fournisseur introuvable: <name>"``.
     """
 

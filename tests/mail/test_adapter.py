@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from necmesmailer.config import MailboxConfig, SparkCliSettings
+from necmesmailer.config import MailboxConfig, NecmesmailerSettings
 from necmesmailer.mail import HimalayaAdapter, MailAdapterError
 from necmesmailer.mail.types import EmailEnvelope
 
@@ -23,8 +23,8 @@ FIXTURE_DIR = Path(__file__).parent / "fixtures"
 
 
 @pytest.fixture
-def settings(tmp_path: Path) -> SparkCliSettings:
-    return SparkCliSettings(
+def settings(tmp_path: Path) -> NecmesmailerSettings:
+    return NecmesmailerSettings(
         mailboxes=[
             MailboxConfig(name="boite1", email="a@gmail.com", password_source="env"),
         ],
@@ -34,12 +34,12 @@ def settings(tmp_path: Path) -> SparkCliSettings:
 
 
 @pytest.fixture
-def adapter(settings: SparkCliSettings) -> HimalayaAdapter:
+def adapter(settings: NecmesmailerSettings) -> HimalayaAdapter:
     return HimalayaAdapter(settings)
 
 
 @pytest.fixture
-def mailbox(settings: SparkCliSettings) -> MailboxConfig:
+def mailbox(settings: NecmesmailerSettings) -> MailboxConfig:
     return settings.mailboxes[0]
 
 
@@ -62,7 +62,7 @@ def _fixture_json(name: str) -> str:
 
 def test_list_inbox_envelopes_builds_correct_argv(
     adapter: HimalayaAdapter,
-    settings: SparkCliSettings,
+    settings: NecmesmailerSettings,
     mailbox: MailboxConfig,
 ) -> None:
     fixture_json = _fixture_json("envelope_list_sample.json")
@@ -223,7 +223,7 @@ def test_list_inbox_envelopes_raises_on_timeout(
 
 def test_download_attachments_creates_dest_dir(
     adapter: HimalayaAdapter,
-    settings: SparkCliSettings,
+    settings: NecmesmailerSettings,
     tmp_path: Path,
 ) -> None:
     dest = tmp_path / "run_id" / "boite1" / "abc"
@@ -244,7 +244,7 @@ def test_download_attachments_creates_dest_dir(
 
 def test_download_attachments_builds_correct_argv(
     adapter: HimalayaAdapter,
-    settings: SparkCliSettings,
+    settings: NecmesmailerSettings,
     tmp_path: Path,
 ) -> None:
     dest = tmp_path / "attachments"

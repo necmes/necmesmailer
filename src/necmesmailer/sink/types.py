@@ -8,10 +8,10 @@ from pydantic import BaseModel, ConfigDict
 class SinkPushResult(BaseModel):
     """Result of a single :meth:`InvoiceSinkAdapter.push` call.
 
-    Mirrors the LLM-types convention (``extra='forbid'`` + per-field docstrings).
-    Adapters never raise for normal failures — they wrap all transport / 4xx / 5xx
-    outcomes into ``SinkPushResult(ok=False, error=...)`` so the TUI can render a
-    terse status without try/except scaffolding.
+    Uses ``extra='forbid'`` + per-field docstrings. Adapters never raise for
+    normal failures — they wrap all transport / 4xx / 5xx outcomes into
+    ``SinkPushResult(ok=False, error=...)`` so the TUI can render a terse
+    status without try/except scaffolding.
     """
 
     model_config = ConfigDict(extra="forbid")

@@ -18,14 +18,14 @@ from unittest.mock import patch
 
 import pytest
 
-from necmesmailer.config import MailboxConfig, SparkCliSettings
+from necmesmailer.config import MailboxConfig, NecmesmailerSettings
 from necmesmailer.mail import MailAdapterError
 from necmesmailer.mail.himalaya import HimalayaAdapter
 from necmesmailer.mail.types import EmailEnvelope
 
 
-def _settings(tmp_path: Path) -> SparkCliSettings:
-    return SparkCliSettings(
+def _settings(tmp_path: Path) -> NecmesmailerSettings:
+    return NecmesmailerSettings(
         mailboxes=[MailboxConfig(name="boite1", email="a@b.com")],
         himalaya_config_path=tmp_path / "himalaya.toml",
         state_db_path=tmp_path / "state.db",

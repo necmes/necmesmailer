@@ -1,4 +1,4 @@
-"""Render himalaya.toml from a SparkCliSettings — single source of truth.
+"""Render himalaya.toml from a NecmesmailerSettings — single source of truth.
 
 The user maintains config.toml; necmesmailer owns the himalaya.toml rendering.
 Uses Himalaya 1.x dot-notation format (e.g. ``backend.encryption.type = "tls"``).
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from necmesmailer.config import MailboxConfig, SparkCliSettings
+from necmesmailer.config import MailboxConfig, NecmesmailerSettings
 
 
 def _render_account(mailbox: MailboxConfig) -> str:
@@ -46,7 +46,7 @@ def _render_account(mailbox: MailboxConfig) -> str:
     )
 
 
-def render_himalaya_config(settings: SparkCliSettings) -> str:
+def render_himalaya_config(settings: NecmesmailerSettings) -> str:
     """Return the himalaya.toml content as a string.
 
     Does NOT touch disk — caller controls the output path.
@@ -60,7 +60,7 @@ def render_himalaya_config(settings: SparkCliSettings) -> str:
 
 
 def write_himalaya_config(
-    settings: SparkCliSettings,
+    settings: NecmesmailerSettings,
     path: Path | None = None,
 ) -> Path:
     """Write the rendered config to settings.himalaya_config_path (or override path).

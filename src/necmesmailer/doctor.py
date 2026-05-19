@@ -1,6 +1,7 @@
 """necmesmailer doctor — pre-flight checks.
 
-Each check returns DoctorCheck; run_all_checks orchestrates all five.
+Each check returns DoctorCheck; run_all_checks orchestrates Himalaya binary +
+config + per-mailbox IMAP TCP/TLS reachability + per-mailbox Pennylane probes.
 """
 
 from __future__ import annotations
@@ -9,8 +10,6 @@ import json
 import socket
 import ssl
 import subprocess
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -20,7 +19,7 @@ import typer
 from necmesmailer.config import (
     MailboxConfig,
     PennylaneConfig,
-    SparkCliSettings,
+    NecmesmailerSettings,
     get_mailbox_pennylane_token,
 )
 from necmesmailer.sink.adapter import (
@@ -135,68 +134,6 @@ def check_himalaya_config(config_path: Path) -> DoctorCheck:
         name="Himalaya config",
         status="pass",
         detail=f"{config_path.name} valid ({count if count >= 0 else '?'} account(s))",
-    )
-
-
-def check_ollama_running(host: str) -> tuple[DoctorCheck, dict | None]:
-    """Check that Ollama is reachable at the given host.
-
-    Returns:
-        A (DoctorCheck, payload) tuple. payload is the parsed /api/tags JSON if running,
-        or None if unreachable.
-    """
-    url = f"{host.rstrip('/')}/api/tags"
-    try:
-        req = urllib.request.Request(url)
-        with urllib.request.urlopen(req, timeout=2) as r:
-            data: dict = json.loads(r.read())
-        return (
-            DoctorCheck(
-                name="Ollama running",
-                status="pass",
-                detail=host,
-            ),
-            data,
-        )
-    except (urllib.error.URLError, OSError, json.JSONDecodeError, TimeoutError) as e:
-        return (
-            DoctorCheck(
-                name="Ollama running",
-                status="fail",
-                detail=f"{host} unreachable: {e}",
-                hint="start with: ollama serve",
-            ),
-            None,
-        )
-
-
-def check_ollama_model(tags_payload: dict | None, model: str) -> DoctorCheck:
-    """Check that the configured Ollama model is pulled.
-
-    Uses substring match (Pitfall 4 in RESEARCH.md) — e.g. ``qwen2.5vl`` matches
-    both ``qwen2.5vl:7b`` and ``qwen2.5vl:latest``.
-    """
-    if tags_payload is None:
-        return DoctorCheck(
-            name="Ollama model",
-            status="skip",
-            detail=f"cannot verify {model} — Ollama not reachable",
-            hint=None,
-        )
-    # Pitfall 4: substring match, NOT ==
-    model_names = [m.get("name", "") for m in tags_payload.get("models", [])]
-    found = any(model in n for n in model_names)
-    if found:
-        return DoctorCheck(
-            name="Ollama model",
-            status="pass",
-            detail=f"{model} pulled",
-        )
-    return DoctorCheck(
-        name="Ollama model",
-        status="fail",
-        detail=f"{model} not in {model_names or 'no models'}",
-        hint=f"pull with: ollama pull {model}",
     )
 
 
@@ -333,16 +270,14 @@ def check_pennylane(
     )
 
 
-def run_all_checks(settings: SparkCliSettings) -> list[DoctorCheck]:
-    """Run all 5 check categories and return results.
+def run_all_checks(settings: NecmesmailerSettings) -> list[DoctorCheck]:
+    """Run all pre-flight check categories and return results.
 
     Check order:
     1. Himalaya binary version
     2. Himalaya config parse (necmesmailer-owned himalaya.toml)
-    3. Ollama HTTP reachability
-    4. Ollama vision model present
-    5. IMAP TCP+TLS — one check per mailbox
-    6. Pennylane — one check per mailbox WITH ``pennylane_token_source`` set (D-12)
+    3. IMAP TCP+TLS — one check per mailbox
+    4. Pennylane — one check per mailbox WITH ``pennylane_token_source`` set (D-12)
     """
     checks: list[DoctorCheck] = []
 
@@ -352,21 +287,13 @@ def run_all_checks(settings: SparkCliSettings) -> list[DoctorCheck]:
     # 2. Himalaya config (necmesmailer's himalaya.toml, not user's global config)
     checks.append(check_himalaya_config(settings.himalaya_config_path))
 
-    # 3. Ollama running
-    ollama_check, tags_payload = check_ollama_running(settings.llm.ollama_host)
-    checks.append(ollama_check)
-
-    # 4. Ollama model (substring match per Pitfall 4)
-    checks.append(check_ollama_model(tags_payload, settings.llm.ollama_text_model))
-    checks.append(check_ollama_model(tags_payload, settings.llm.ollama_vision_model))
-
-    # 5. IMAP TCP+TLS — one check per configured mailbox
+    # 3. IMAP TCP+TLS — one check per configured mailbox
     for mailbox in settings.mailboxes:
         checks.append(
             check_imap_tls(mailbox.imap_host, mailbox.imap_port, mailbox.name)
         )
 
-    # 6. Pennylane — one check per mailbox WITH pennylane_token_source set (D-12)
+    # 4. Pennylane — one check per mailbox WITH pennylane_token_source set (D-12)
     # Silent skip for opt-out mailboxes per D-12 (no DoctorCheck emitted at all).
     for mailbox in settings.mailboxes:
         if mailbox.pennylane_token_source is None:

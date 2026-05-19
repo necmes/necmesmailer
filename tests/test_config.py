@@ -24,22 +24,20 @@ def test_loads_sample_config_with_two_mailboxes():
     assert len(settings.mailboxes) == 2
     assert settings.mailboxes[0].name == "boite1"
     assert settings.mailboxes[1].password_source == "env"
-    assert settings.llm.backend == "ollama"
-    assert settings.llm.ollama_text_model == "qwen2.5:7b"
-    assert settings.llm.ollama_vision_model == "qwen2.5vl:7b"
 
 
 def test_missing_required_mailboxes_field_raises_config_error(tmp_path):
     bad_toml = tmp_path / "no_mailboxes.toml"
-    bad_toml.write_text('[llm]\nbackend = "ollama"\n', encoding="utf-8")
+    bad_toml.write_text('[output]\nroot = "~/Downloads"\n', encoding="utf-8")
     with pytest.raises(ConfigError):
         load_settings(bad_toml)
 
 
-def test_invalid_llm_backend_value_raises_config_error(tmp_path):
-    bad_toml = tmp_path / "bad_backend.toml"
+def test_unknown_top_level_section_raises_config_error(tmp_path):
+    """extra='forbid' on settings rejects unknown top-level sections (e.g. removed [llm])."""
+    bad_toml = tmp_path / "unknown_section.toml"
     bad_toml.write_text(
-        '[[mailboxes]]\nname = "x"\nemail = "x@gmail.com"\n[llm]\nbackend = "openai"\n',
+        '[[mailboxes]]\nname = "x"\nemail = "x@gmail.com"\n[llm]\nbackend = "ollama"\n',
         encoding="utf-8",
     )
     with pytest.raises(ConfigError):
@@ -50,12 +48,6 @@ def test_path_fields_expanduser():
     settings = load_settings(FIXTURE)
     assert settings.state_db_path == Path.home() / ".necmesmailer" / "state.db"
     assert settings.output.root == Path.home() / "Downloads"
-
-
-def test_env_var_overrides_llm_backend(monkeypatch):
-    monkeypatch.setenv("NECMESMAILER_LLM__BACKEND", "claude")
-    settings = load_settings(FIXTURE)
-    assert settings.llm.backend == "claude"
 
 
 def test_get_mailbox_password_via_env(monkeypatch):
@@ -75,7 +67,7 @@ def test_get_mailbox_password_via_keyring_mocked(monkeypatch):
 
 
 def test_secrets_never_appear_in_settings_repr(monkeypatch):
-    """Passwords are never fields of SparkCliSettings; repr is safe by construction."""
+    """Passwords are never fields of NecmesmailerSettings; repr is safe by construction."""
     monkeypatch.setenv("NECMESMAILER_BOITE1_APP_PASSWORD", "topsecret")
     settings = load_settings(FIXTURE)
     assert "topsecret" not in repr(settings)

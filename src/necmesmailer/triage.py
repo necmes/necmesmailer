@@ -3,9 +3,10 @@
 Built on prompt_toolkit for full control:
 - Fixed configurable viewport (`triage.viewport_rows` in config.toml or `--rows` flag)
 - Smooth scrolling within viewport when items > viewport
-- Custom keybinds for r=refresh and q=quit
+- Custom keybinds for r=refresh, q=quit, d=download, e=archive, p=push to Pennylane
 
-Lighter than `necmesmailer run` — no LLM classification, no PDF download.
+Fully manual: no auto-classification step, every Gmail mutation requires an
+explicit user keypress.
 """
 
 from __future__ import annotations
@@ -54,7 +55,7 @@ from prompt_toolkit.layout.containers import (
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.styles import Style
 
-from necmesmailer.config import MailboxConfig, SparkCliSettings
+from necmesmailer.config import MailboxConfig, NecmesmailerSettings
 from necmesmailer.mail import EmailEnvelope, MailAdapterError
 from necmesmailer.mail.himalaya import HimalayaAdapter
 from necmesmailer.sink import NoopSinkAdapter, make_sink  # noqa: E402
@@ -1500,7 +1501,7 @@ def _run_triage_menu(
 
 
 def triage_mailbox(
-    settings: SparkCliSettings,
+    settings: NecmesmailerSettings,
     mailbox: MailboxConfig,
     viewport_rows: int | None = None,
     *,
@@ -1545,7 +1546,7 @@ def triage_mailbox(
 
 def _triage_mailbox_loop(
     *,
-    settings: SparkCliSettings,
+    settings: NecmesmailerSettings,
     mailbox: MailboxConfig,
     adapter: HimalayaAdapter,
     sink,  # InvoiceSinkAdapter

@@ -6,18 +6,18 @@ necmesmailer lists INBOX messages from one or more personal Gmail accounts, rend
 
 ## Docs
 
-- [README](https://github.com/necmes/necmesmailer/blob/main/README.md): What it does, install steps for Himalaya / Ollama / uv, Gmail App Password setup, CLI usage
+- [README](https://github.com/necmes/necmesmailer/blob/main/README.md): What it does, install steps for Himalaya / uv, Gmail App Password setup, CLI usage
 - [AGENTS.md](https://github.com/necmes/necmesmailer/blob/main/AGENTS.md): Project conventions for coding agents — architecture map, abstractions, test rules, commit format, footguns
 - [pyproject.toml](https://github.com/necmes/necmesmailer/blob/main/pyproject.toml): Dependencies, Python version floor, `necmesmailer` entry point
 - [.env.example](https://github.com/necmes/necmesmailer/blob/main/.env.example): Env-var contract for secrets when `password_source = "env"`
-- [config.toml.example](https://github.com/necmes/necmesmailer/blob/main/config.toml.example): Reference config layout for mailboxes, LLM backend, Pennylane, output paths
+- [config.toml.example](https://github.com/necmes/necmesmailer/blob/main/config.toml.example): Reference config layout for mailboxes, Pennylane, output paths
 
 ## Source
 
 - [CLI entry](https://github.com/necmes/necmesmailer/blob/main/src/necmesmailer/cli.py): Typer app, commands `init` / `add` / `doctor` / `init-himalaya` / `run` / `mailboxes`
 - [Triage TUI](https://github.com/necmes/necmesmailer/blob/main/src/necmesmailer/triage.py): `prompt_toolkit` interactive interface, keybinds, bulk download / archive / push
 - [Config](https://github.com/necmes/necmesmailer/blob/main/src/necmesmailer/config.py): Pydantic settings, TOML loader, keyring/env secret resolvers
-- [Doctor](https://github.com/necmes/necmesmailer/blob/main/src/necmesmailer/doctor.py): Pre-flight checks for Himalaya, Ollama, IMAP, Pennylane
+- [Doctor](https://github.com/necmes/necmesmailer/blob/main/src/necmesmailer/doctor.py): Pre-flight checks for Himalaya, IMAP, Pennylane
 - [Mail adapter ABC](https://github.com/necmes/necmesmailer/blob/main/src/necmesmailer/mail/adapter.py): `MailAdapter` interface and error type
 - [Himalaya adapter](https://github.com/necmes/necmesmailer/blob/main/src/necmesmailer/mail/himalaya.py): IMAP via Himalaya CLI sub-process with isolated `--config`
 - [Sink ABC](https://github.com/necmes/necmesmailer/blob/main/src/necmesmailer/sink/adapter.py): `InvoiceSinkAdapter` interface and `InvoiceSinkError` hierarchy

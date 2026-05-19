@@ -33,13 +33,6 @@ _NAME_RE = re.compile(r"^[a-z0-9_-]+$")
 
 _STARTER_CONFIG: dict = {
     "mailboxes": [],
-    "llm": {
-        "backend": "ollama",
-        "ollama_text_model": "qwen2.5:7b",
-        "ollama_vision_model": "qwen2.5vl:7b",
-        "ollama_host": "http://localhost:11434",
-        "claude_model": "claude-haiku-4-5",
-    },
     "output": {
         "root": "~/Downloads",
         "subdir_template": "{mailbox_name}/{year}",
@@ -60,7 +53,7 @@ def init_config(config_path: Path, *, force: bool = False) -> Path:
     Steps:
     1. mkdir parent directory (parents=True, exist_ok=True)
     2. If file exists and not force → raise FileExistsError
-    3. Write starter config (empty mailboxes, default [llm], [output], paths)
+    3. Write starter config (empty mailboxes, default [output], paths)
     4. Create ~/.necmesmailer/ state dir
 
     Returns the resolved config path.
@@ -85,13 +78,6 @@ def init_config(config_path: Path, *, force: bool = False) -> Path:
 
     cfg: dict = {
         "mailboxes": [],
-        "llm": {
-            "backend": "ollama",
-            "ollama_text_model": "qwen2.5:7b",
-            "ollama_vision_model": "qwen2.5vl:7b",
-            "ollama_host": "http://localhost:11434",
-            "claude_model": "claude-haiku-4-5",
-        },
         "output": {
             "root": "~/Downloads",
             "subdir_template": "{mailbox_name}/{year}",
@@ -388,7 +374,7 @@ def add_mailbox(
     _write_toml_with_mailbox(resolved, new_mb)
 
     # Reload settings to regenerate himalaya config
-    # Use load_settings to get a valid SparkCliSettings instance
+    # Use load_settings to get a valid NecmesmailerSettings instance
     from necmesmailer.config import load_settings
 
     settings = load_settings(resolved)
@@ -402,7 +388,7 @@ def add_mailbox(
     detected = _detect_gmail_archive_folder(settings.himalaya_config_path, name)
     if detected and detected != archive_folder:
         _rewrite_archive_folder_for_last_mailbox(resolved, detected)
-        # Reload so the returned SparkCliSettings reflects the corrected folder.
+        # Reload so the returned NecmesmailerSettings reflects the corrected folder.
         settings = load_settings(resolved)
 
     return len(settings.mailboxes)
